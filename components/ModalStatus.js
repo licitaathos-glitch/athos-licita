@@ -130,6 +130,10 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
   // Nasce DESMARCADA de propósito: trocar a data da sessão é decisão com peso,
   // e vir marcada fazia a data mudar sem intenção em registros de rotina.
   const [atualizarSessao, setAtualizarSessao] = useState(false)
+  // Suspensa sem data de retorno: não há o que agendar. A licitação vai para a aba
+  // Suspensas (antes da disputa) e sai da agenda até alguém registrar a nova data.
+  const [semDataRetorno, setSemDataRetorno] = useState(false)
+  const [suspensaSemData, setSuspensaSemData] = useState(lic.semDataRetorno === 'Sim')
 
   // Itens tirados da proposta nesta sessão de edição, do mais recente para o
   // mais antigo. Tirar item é um clique só e, sem desfazer, a única saída era
@@ -156,7 +160,37 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
   }, [lic.id])
   useEffect(() => { carregarHistorico() }, [carregarHistorico])
 
+  async function registrarSuspensaoSemData() {
+    setSalvandoEvento(true); setAvisoEvento('')
+    try {
+      const obs = obsEvento.trim()
+      const anterior = String(f.observacaoDisputa || '').trim()
+      const nota = obs ? `Suspensa, sem data de retorno: ${obs}` : ''
+      const rs = await fetch('/api/licitacoes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: lic.id, empresa_id: lic.empresa_id, objeto: lic.objeto,
+          status: 'Suspensa', origemSuspensao: 'edicao', semDataRetorno: 'Sim',
+          ...(nota ? { observacaoDisputa: anterior ? anterior + '\n' + nota : nota } : {}),
+        }),
+      }).then(x => x.json())
+      if (!rs || !rs.sucesso || rs.aviso) {
+        setAvisoEvento('⚠️ Não consegui marcar a suspensão: ' + ((rs && (rs.aviso || rs.erro)) || 'o servidor não confirmou') + '.')
+        setSalvandoEvento(false); return
+      }
+      if (nota) set('observacaoDisputa', anterior ? anterior + '\n' + nota : nota)
+      setSuspensaSemData(true)
+      setAvisoEvento('✅ Licitação suspensa sem data definida — ela passa a constar na aba Suspensas. Quando o órgão marcar o retorno, registre a nova data de sessão.')
+      setObsEvento(''); setSemDataRetorno(false)
+      if (onAtualizado) onAtualizado()
+    } catch {
+      setAvisoEvento('Erro de conexão.')
+    }
+    setSalvandoEvento(false)
+  }
+
   async function registrarEvento() {
+    if (tipoEvento === 'suspensao' && semDataRetorno) return registrarSuspensaoSemData()
     if (!dataEvento) { setAvisoEvento('Informe a data e hora do evento.'); return }
     const info = tipoEventoInfo(tipoEvento)
     if (tipoEvento === 'outro' && !tituloEventoCustom.trim()) { setAvisoEvento('Dê um título para o evento.'); return }
@@ -190,9 +224,12 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
             // na aba em que está (não vai para Suspensas)
             ...(info.statusLic ? { status: info.statusLic, origemSuspensao: 'sessao' } : {}),
             ...(remarcar ? { dataSessao: sessaoBR } : {}),
+            // Agora há data: deixa de ser "sem data definida" e volta para a fase em que estava
+            ...((info.statusLic || remarcar) && suspensaSemData ? { semDataRetorno: '', ...(remarcar && !info.statusLic ? { origemSuspensao: 'sessao' } : {}) } : {}),
           }),
         })
         if (remarcar) set('dataSessao', sessaoBR)
+        if (suspensaSemData) setSuspensaSemData(false)
       }
       setAvisoEvento('✅ Evento registrado e adicionado ao calendário.'
         + (info.statusLic ? ' Status da licitação atualizado.' : '')
@@ -735,6 +772,12 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                   </button>
                 )}
               </div>
+              {suspensaSemData && (
+                <p style={{ fontSize: 12, margin: '6px 0 0', color: '#92400E' }}>
+                  ⏸ Suspensa, sem data de retorno definida — consta na aba Suspensas. Quando o órgão marcar o retorno,
+                  registre &ldquo;Nova data de sessão&rdquo; marcando &ldquo;usar esta data&rdquo;.
+                </p>
+              )}
               {eventoAberto && ['Aguardando', 'Disputa'].includes(fase) && (
                 <div style={{ background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: 10, padding: 12, marginTop: 8 }}>
                   <p className="dica-menus" style={{ marginTop: 0 }}>
@@ -751,9 +794,19 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                       <input value={tituloEventoCustom} onChange={e => setTituloEventoCustom(e.target.value)} placeholder="Ex: Visita técnica ao órgão" />
                     </>
                   )}
+                  {tipoEvento === 'suspensao' && (
+                    <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', marginTop: 8, fontSize: 12.5, color: '#374151', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={semDataRetorno} onChange={e => setSemDataRetorno(e.target.checked)} style={{ marginTop: 3 }} />
+                      <span>
+                        <strong>Sem data definida</strong> para o retorno — a licitação passa a constar na aba <strong>Suspensas</strong>
+                      </span>
+                    </label>
+                  )}
+                  {!(tipoEvento === 'suspensao' && semDataRetorno) && (<>
                   <label className="mini-lbl" style={{ marginTop: 8, display: 'block' }}>DATA E HORA DO EVENTO</label>
                   <input type="datetime-local" value={dataEvento} onChange={e => setDataEvento(e.target.value)} />
-                  {tipoEventoInfo(tipoEvento).remarcaSessao && (
+                  </>)}
+                  {tipoEventoInfo(tipoEvento).remarcaSessao && !(tipoEvento === 'suspensao' && semDataRetorno) && (
                     <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', marginTop: 8, fontSize: 12.5, color: '#374151', cursor: 'pointer' }}>
                       <input type="checkbox" checked={atualizarSessao} onChange={e => setAtualizarSessao(e.target.checked)} style={{ marginTop: 3 }} />
                       <span>
@@ -766,7 +819,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                   <textarea rows={2} value={obsEvento} onChange={e => setObsEvento(e.target.value)} placeholder="Detalhes do evento..." />
                   {avisoEvento && <p style={{ fontSize: 12, marginTop: 8, color: avisoEvento.startsWith('✅') ? '#166534' : '#B45309' }}>{avisoEvento}</p>}
                   <button className="iBtn iBtn-up" style={{ marginTop: 8 }} onClick={registrarEvento} disabled={salvandoEvento}>
-                    {salvandoEvento ? 'Registrando...' : '📅 Registrar evento e adicionar ao calendário'}
+                    {salvandoEvento ? 'Registrando...' : (tipoEvento === 'suspensao' && semDataRetorno ? '⏸ Marcar como suspensa (sem data)' : '📅 Registrar evento e adicionar ao calendário')}
                   </button>
                 </div>
               )}

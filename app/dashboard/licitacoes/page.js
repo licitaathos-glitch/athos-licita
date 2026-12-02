@@ -328,6 +328,7 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
     valor: lic.valor || '', dataAbertura: brParaInput(lic.dataAbertura), dataLimite: brParaInput(lic.dataLimite),
     dataSessao: brParaInput(lic.dataSessao),
     srp: lic.srp || 'Não', status: lic.status || 'Aberta', link: lic.link || '',
+    semDataRetorno: lic.semDataRetorno === 'Sim',
     anexoDriveId: lic.anexoDriveId || '', anexoDriveUrl: lic.anexoDriveUrl || '',
   })
   const [itens, setItens] = useState(lic.itens || [])
@@ -555,7 +556,9 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
           // Mudar o status para Suspensa em Editar = licitação suspensa (vai para a aba
           // Suspensas, se ainda não houve disputa). Mudar de Suspensa para outro status
           // limpa a marca; salvar sem mexer no status não toca nela (undefined é omitido).
-          origemSuspensao: f.status !== 'Suspensa' ? '' : (ed && lic.status === 'Suspensa' ? undefined : 'edicao'),
+          origemSuspensao: f.status !== 'Suspensa' ? '' : (f.semDataRetorno ? 'edicao' : (ed && lic.status === 'Suspensa' ? undefined : 'edicao')),
+          // "Sem data definida" só vale enquanto a licitação está suspensa
+          semDataRetorno: f.status === 'Suspensa' && f.semDataRetorno ? 'Sim' : '',
           dataAbertura: abertura, dataLimite: limite,
           dataSessao: dataSessaoFinal,
           itensJson: JSON.stringify(itens.filter(it => String(it.descricao || '').trim())),
@@ -678,6 +681,12 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
             </div>
             <div><label className="mini-lbl">STATUS</label>
               <select value={f.status} onChange={e => set('status', e.target.value)}>{STATUS_LIC.map(x => <option key={x.id} value={x.id}>{x.nome}</option>)}</select>
+              {f.status === 'Suspensa' && (
+                <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', marginTop: 6, fontSize: 12.5, color: '#374151', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={!!f.semDataRetorno} onChange={e => set('semDataRetorno', e.target.checked)} style={{ marginTop: 3 }} />
+                  <span>Sem data definida para o retorno — fica em <strong>Suspensas</strong> e sai da agenda e dos avisos de sessão</span>
+                </label>
+              )}
             </div>
           </div>
 

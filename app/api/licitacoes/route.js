@@ -11,7 +11,7 @@ import { COLS_COTACAO, etapaCotacao } from '@/lib/cotacao'
 // no caminho explícito de troca de empresa, mais abaixo no POST.
 const CAMPOS = ['numeroPNCP','numeroEdital','objeto','orgao','uasg','uf','valor','dataAbertura',
   'dataLimite','dataSessao','modalidade','status','link','portal','srp','numeroProposta','anexoDriveId','anexoDriveUrl','anexosJson',
-  'itensJson','checklistJson','resumoEmailsJson','participar', 'fase', 'origemSuspensao', 'modelosDocsJson', ...COLS_RESULTADO]
+  'itensJson','checklistJson','resumoEmailsJson','participar', 'fase', 'origemSuspensao', 'semDataRetorno', 'modelosDocsJson', ...COLS_RESULTADO]
 
 // Modelos de proposta e declarações lidos do edital pela IA. Textos de
 // declaração somados podem passar de uma célula, então vão em até 4 colunas.
@@ -23,7 +23,7 @@ const COLS_LIC = ['id','empresaId','empresaNome','numeroPNCP','numeroEdital','ob
   'valor','dataPublicacao','dataAbertura','modalidade','status','link','origem','salvoEm',
   'dataLimite','dataSessao','portal','srp','numeroProposta','anexoDriveId','anexoDriveUrl','anexosJson',
   ...nomesChunk('itensJson'), 'checklistJson', 'resumoEmailsJson',
-  'participar', 'fase', 'excluidaEm', 'origemSuspensao', ...COLS_RESULTADO,
+  'participar', 'fase', 'excluidaEm', 'origemSuspensao', 'semDataRetorno', ...COLS_RESULTADO,
   ...nomesChunk('modelosDocsJson', CHUNKS_MODELOS)]
 
 function parseItens(json) {
@@ -89,6 +89,8 @@ export async function GET(req) {
         modelosDocsJson: juntarChunk(l, 'modelosDocsJson', CHUNKS_MODELOS),
         participar: l.participar || 'Pendente',
         origemSuspensao: l.origemSuspensao || '',
+        // 'Sim' = suspensa sem data de retorno definida (não há sessão para esperar)
+        semDataRetorno: l.semDataRetorno || '',
         fase: faseAutomatica({
           fase: faseInferida({ fase: l.fase, resultado: l.resultado, participar: l.participar, status: l.status }),
           dataSessao: l.dataSessao, dataLimite: l.dataLimite, dataAbertura: l.dataAbertura,

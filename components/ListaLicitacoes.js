@@ -149,7 +149,8 @@ export default function ListaLicitacoes({
       {listaAtual.map(l => {
         const fx = FASES.find(f => f.id === normalizarFase(l.fase || 'Em analise')) || FASES[0]
         const st = l.status || 'Aberta'
-        const dd = diasAte(l.dataSessao || l.dataLimite)
+        const semData = l.semDataRetorno === 'Sim'
+        const dd = semData ? null : diasAte(l.dataSessao || l.dataLimite)
         const urgente = dd !== null && dd >= 0 && dd <= 3 && !['Finalizada', 'Descartado'].includes(fx.id)
         return (
           <div key={l.id}>
@@ -160,7 +161,9 @@ export default function ListaLicitacoes({
                   {l.srp === 'Sim' && <span className="pill pill-gray" style={{ marginLeft: 6 }}>SRP</span>}
                   {String(l.status || '') === 'Suspensa' && (
                     <span className="pill pill-amber" style={{ marginLeft: 6 }}
-                      title="Sessão suspensa — confira o retorno nos registros da licitação">⏸ Suspensa</span>
+                      title={l.semDataRetorno === 'Sim' ? 'Suspensa, sem data de retorno definida' : 'Sessão suspensa — confira o retorno nos registros da licitação'}>
+                      ⏸ Suspensa{l.semDataRetorno === 'Sim' ? ' · sem data definida' : ''}
+                    </span>
                   )}
                   {/* Etapa do pedido de cotacao ao fornecedor */}
                   {SELO_COTACAO[l.cotacaoEtapa] && (
@@ -213,7 +216,7 @@ export default function ListaLicitacoes({
               </div>
 
               <div className="lg-col" style={urgente ? { color: '#DC2626', fontWeight: 700 } : undefined}>
-                {l.dataSessao || l.dataLimite || l.dataAbertura || '—'}
+                {semData ? 'Sem data definida' : (l.dataSessao || l.dataLimite || l.dataAbertura || '—')}
                 {urgente && <div style={{ fontSize: 10.5 }}>{dd === 0 ? 'hoje' : dd + 'd'}</div>}
               </div>
 

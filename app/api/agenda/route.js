@@ -33,7 +33,8 @@ export async function GET(req) {
           status: l.status, origemSuspensao: l.origemSuspensao,
         }),
         status: l.status || 'Aberta',
-        quando: l.dataSessao || l.dataLimite || l.dataAbertura || '',
+        // Suspensa sem data de retorno: não há sessão para mostrar na agenda
+        quando: l.semDataRetorno === 'Sim' ? '' : (l.dataSessao || l.dataLimite || l.dataAbertura || ''),
         origemQuando: l.dataSessao ? 'sessão' : (l.dataLimite ? 'limite da proposta' : 'abertura'),
       }))
       .filter(l => l.quando && !['Finalizada', 'Descartado', 'Excluida'].includes(l.fase))
