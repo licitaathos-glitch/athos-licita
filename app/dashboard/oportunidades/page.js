@@ -22,7 +22,7 @@ export default function OportunidadesPage() {
   const somenteConsulta = perfilUsuario === 'empresa'
 
   const [perfis, setPerfis] = useState({})
-  const [f, setF] = useState({ ...vazio, dias: 3 })
+  const [f, setF] = useState({ ...vazio, dias: 7 })
   const [salvos, setSalvos] = useState({})
   const [res, setRes] = useState(null)
   const [buscando, setBuscando] = useState(false)
@@ -402,9 +402,9 @@ export default function OportunidadesPage() {
         <div className="form-card">
           <div className="filtro-linha">
             <div style={{ minWidth: 150 }}>
-              <label className="mini-lbl">PERÍODO</label>
+              <label className="mini-lbl">PROPOSTAS ABERTAS</label>
               <select value={f.dias} onChange={e => set('dias', Number(e.target.value))}>
-                {[1, 3, 7, 15, 30].map(d => <option key={d} value={d}>Últimos {d} dia{d > 1 ? 's' : ''}</option>)}
+                {[3, 7, 15, 30].map(d => <option key={d} value={d}>Encerrando até {d} dias</option>)}
               </select>
             </div>
             <div style={{ flex: 1, minWidth: 220 }}>
