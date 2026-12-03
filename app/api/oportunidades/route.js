@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { buscarPNCP } from '@/lib/pncp'
 import { getUsuarioFromReq, podeAcessarMenu } from '@/lib/auth'
 
-export const maxDuration = 60
+export const maxDuration = 90
 
 export async function POST(req) {
   const usuario = await getUsuarioFromReq(req)
@@ -17,6 +17,9 @@ export async function POST(req) {
       modalidades: (modalidades && modalidades.length) ? modalidades : [6, 8],
       termo: termo || '',
       uasg: uasg || '', cnpjOrgao: cnpjOrgao || '',
+      // 3 consultas ao mesmo tempo e teto de 50 s: devolve o que juntou em vez
+      // de deixar a Vercel derrubar a função
+      paralelo: 3, prazoMs: 50000,
     })
 
     if (!r.resultados.length && r.houve429) {
@@ -33,7 +36,7 @@ export async function POST(req) {
       total: r.resultados.length,
       oportunidades: r.resultados.slice(0, 300),
       diagnostico: r.diagnostico.slice(0, 6),
-      periodo: r.periodo,
+      periodo: r.periodo, parcial: !!r.parcial,
     })
   } catch (e) {
     return NextResponse.json({ sucesso: false, erro: 'Erro na busca: ' + e.message }, { status: 500 })

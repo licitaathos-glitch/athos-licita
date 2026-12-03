@@ -28,6 +28,7 @@ export default function OportunidadesPage() {
   const [buscando, setBuscando] = useState(false)
   const [etapa, setEtapa] = useState('')
   const [erro, setErro] = useState('')
+  const [aviso, setAviso] = useState('')
   const [diag, setDiag] = useState([])
   const [ordem, setOrdem] = useState('relevancia')
   const [buscaDirigida, setBuscaDirigida] = useState(false)
@@ -122,7 +123,7 @@ export default function OportunidadesPage() {
   }
 
   async function buscar() {
-    setErro(''); setDiag([]); setBuscando(true); setRes(null); setSalvos({}); setItensVerif({})
+    setErro(''); setAviso(''); setDiag([]); setBuscando(true); setRes(null); setSalvos({}); setItensVerif({})
     // Busca dirigida: informando a UASG (ou o CNPJ do órgão), o PNCP devolve as
     // contratações daquela unidade, sem varrer estado por estado. Serve para
     // achar licitação cuja disputa acontece em Licitar Digital, Portal de
@@ -134,18 +135,26 @@ export default function OportunidadesPage() {
     }
     try {
       setEtapa(dirigida ? 'Consultando o PNCP pela unidade...' : 'Consultando o PNCP...')
+      // Se a função da Vercel cair (tempo esgotado), volta uma página de erro em
+      // texto, não JSON — em vez de mostrar "Unexpected token", busca pelo navegador
       const r = await fetch('/api/oportunidades', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(consulta),
-      }).then(x => x.json())
+      }).then(async x => {
+        const txt = await x.text()
+        try { return JSON.parse(txt) } catch {
+          return { sucesso: false, limitado: true, diagnostico: [`servidor não concluiu a consulta (HTTP ${x.status})`] }
+        }
+      })
+      if (r.sucesso && r.parcial) setAviso('A consulta demorou e voltou incompleta — alguns estados/modalidades ficaram de fora. Reduza o período ou os estados para ver tudo.')
 
       let brutos = null
       if (r.sucesso) brutos = r.oportunidades
       else if (r.limitado) {
-        setEtapa('Servidor bloqueado pelo PNCP. Buscando pela sua conexão...')
+        setEtapa('O servidor não conseguiu concluir. Buscando pela sua conexão...')
         const b = await buscarNoNavegador(consulta)
         if (b.bloqueioCORS && !b.resultados.length) {
-          setErro('O PNCP recusou a consulta pelo servidor e pelo navegador.')
+          setErro('O PNCP não respondeu nem pelo servidor nem pelo navegador. Tente um período menor ou menos estados.')
           setDiag([...(r.diagnostico || []), ...(b.diagnostico || [])])
         } else brutos = b.resultados
       } else { setErro(r.erro || 'Erro na busca.'); setDiag(r.diagnostico || []) }
@@ -494,6 +503,7 @@ export default function OportunidadesPage() {
         </div>
       )}
 
+      {aviso && <div className="aviso-box" style={{ marginTop: 14 }}>⚠️ {aviso}</div>}
       {erro && (
         <div className="l-err" style={{ marginTop: 14 }}>
           <strong>{erro}</strong>
