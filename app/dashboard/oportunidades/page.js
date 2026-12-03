@@ -2,25 +2,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useApp } from '@/lib/AppContext'
 import { MODALIDADES, UFS } from '@/lib/pncpComum'
-import { buscarNoNavegador, verificarCatalogo } from '@/lib/pncpBrowser'
-import { aplicarPerfil, listaDe, vazio } from '@/lib/perfilBusca'
+import { buscarNoNavegador, buscarItensNoNavegador } from '@/lib/pncpBrowser'
+import { listaDe, vazio } from '@/lib/perfilBusca'
+import { avaliarOportunidade, marcarPlataforma, pontuacaoFinal } from '@/lib/cruzamento'
 import { MOTIVOS_NAO_PARTICIPACAO } from '@/lib/resultado'
+import CardOportunidade, { diasAte } from '@/components/CardOportunidade'
 
-const diasAte = dataBR => {
-  const m = String(dataBR || '').match(/(\d{2})\/(\d{2})\/(\d{4})/)
-  if (!m) return null
-  const d = new Date(`${m[3]}-${m[2]}-${m[1]}T23:59:00`)
-  const h = new Date(); h.setHours(0, 0, 0, 0)
-  return Math.ceil((d - h) / 86400000)
+const ORIGEM_EXEC = { cron: 'automática das 07h30', manual: 'manual (Cruzar agora)', alerta: 'pelo alerta das 08h' }
+const dataHora = iso => {
+  const d = new Date(iso)
+  return isNaN(d) ? '' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
-
-const destacar = (texto, termos) => {
-  if (!termos.length) return texto
-  const re = new RegExp('(' + termos.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi')
-  return String(texto).split(re).map((p, i) =>
-    termos.some(t => t.toLowerCase() === p.toLowerCase())
-      ? <mark key={i}>{p}</mark> : p)
-}
+const ehHoje = iso => { const d = new Date(iso); return !isNaN(d) && d.toDateString() === new Date().toDateString() }
+const indiceVazio = { porPNCP: {}, porUasg: {}, porOrgao: {} }
 
 export default function OportunidadesPage() {
   const { usuario, empresaAtual, empresas } = useApp()
@@ -36,10 +30,26 @@ export default function OportunidadesPage() {
   const [erro, setErro] = useState('')
   const [diag, setDiag] = useState([])
   const [ordem, setOrdem] = useState('relevancia')
+  const [buscaDirigida, setBuscaDirigida] = useState(false)
   const [verificandoCat, setVerificandoCat] = useState(false)
   const [filtrosAbertos, setFiltrosAbertos] = useState(true)
   const [descartando, setDescartando] = useState(null)
   const [msgPerfil, setMsgPerfil] = useState('')
+
+  // Cruzamento
+  const [vista, setVista] = useState('cruzamento')        // 'cruzamento' | 'busca'
+  const [ctx, setCtx] = useState(null)                    // { historico, indice } da empresa
+  const [itensVerif, setItensVerif] = useState({})        // numeroPNCP -> itens (busca manual)
+  const [conferindo, setConferindo] = useState('')
+  const [soAderentes, setSoAderentes] = useState(true)
+  const [cruz, setCruz] = useState(null)                  // { oportunidades, ultimaExecucao }
+  const [carregandoCruz, setCarregandoCruz] = useState(false)
+  const [cruzando, setCruzando] = useState(false)
+  const [diasCruzar, setDiasCruzar] = useState(1)
+  const [verEncerradas, setVerEncerradas] = useState(false)
+  const [ocultarCadastradas, setOcultarCadastradas] = useState(true)
+  const [resumoCruz, setResumoCruz] = useState(null)
+  const [erroCruz, setErroCruz] = useState('')
 
   const empresaSel = empresaAtual !== 'todas' ? String(empresaAtual) : null
   const empresaNome = empresaSel ? (empresas.find(e => String(e.id) === empresaSel)?.nome || '') : null
@@ -67,6 +77,41 @@ export default function OportunidadesPage() {
     }))
   }, [empresaSel, perfis])
 
+  // Histórico de itens da empresa + o que já está na plataforma
+  useEffect(() => {
+    setCtx(null)
+    if (!empresaSel) return
+    fetch('/api/oportunidades/contexto?empresaId=' + encodeURIComponent(empresaSel))
+      .then(r => r.json()).then(r => { if (r.sucesso) setCtx({ historico: r.historico, indice: r.indice }) })
+      .catch(() => {})
+  }, [empresaSel])
+
+  const carregarCruzadas = useCallback(() => {
+    setCarregandoCruz(true); setErroCruz('')
+    const qs = new URLSearchParams()
+    if (empresaSel) qs.set('empresaId', empresaSel)
+    if (verEncerradas) qs.set('encerradas', '1')
+    fetch('/api/oportunidades/cruzadas?' + qs).then(r => r.json())
+      .then(r => { if (r.sucesso) setCruz(r); else setErroCruz(r.erro || 'Erro ao carregar o cruzamento.') })
+      .catch(e => setErroCruz('Erro de conexão: ' + (e.message || '')))
+      .finally(() => setCarregandoCruz(false))
+  }, [empresaSel, verEncerradas])
+  useEffect(() => { if (vista === 'cruzamento') carregarCruzadas() }, [vista, carregarCruzadas])
+
+  async function cruzarAgora() {
+    if (!empresaSel) return
+    setCruzando(true); setErroCruz(''); setResumoCruz(null)
+    try {
+      const r = await fetch('/api/oportunidades/cruzadas', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ empresaId: empresaSel, dias: diasCruzar }),
+      }).then(x => x.json())
+      if (r.sucesso) { setResumoCruz(r); carregarCruzadas() }
+      else setErroCruz(r.erro || 'Erro no cruzamento.')
+    } catch (e) { setErroCruz('Erro de conexão: ' + (e.message || '')) }
+    setCruzando(false)
+  }
+
   const set = (k, v) => setF(o => ({ ...o, [k]: v }))
   const ufsSel = listaDe(f.ufs)
   const modsSel = listaDe(f.modalidades).map(Number)
@@ -77,7 +122,7 @@ export default function OportunidadesPage() {
   }
 
   async function buscar() {
-    setErro(''); setDiag([]); setBuscando(true); setRes(null); setSalvos({})
+    setErro(''); setDiag([]); setBuscando(true); setRes(null); setSalvos({}); setItensVerif({})
     // Busca dirigida: informando a UASG (ou o CNPJ do órgão), o PNCP devolve as
     // contratações daquela unidade, sem varrer estado por estado. Serve para
     // achar licitação cuja disputa acontece em Licitar Digital, Portal de
@@ -116,20 +161,32 @@ export default function OportunidadesPage() {
           (!alvoOrgao || semAcento(o.orgao).includes(alvoOrgao)) &&
           (!alvoPortal || semAcento(o.portal + ' ' + o.link).includes(alvoPortal)))
       }
-      if (brutos) setRes(filtrarTexto(dirigida ? brutos : aplicarPerfil(brutos, f)))
+      // O perfil não descarta mais pelo objeto aqui: a avaliação (objeto,
+      // itens, CATMAT, histórico) acontece na lista, e "Conferir itens" pode
+      // revelar o nosso produto dentro de um edital de objeto genérico.
+      if (brutos) { setRes(filtrarTexto(brutos)); setBuscaDirigida(dirigida) }
     } catch (ex) { setErro('Erro de conexão: ' + (ex.message || '')) }
     setBuscando(false); setEtapa('')
   }
 
-  async function verificarCat() {
-    const codigos = [...listaDe(f.catmat), ...listaDe(f.catser)]
-    if (!codigos.length || !res) return
-    setVerificandoCat(true)
-    try {
-      const atualizados = await verificarCatalogo(res, codigos)
-      setRes(atualizados)
-    } catch { /* mantém a lista atual */ }
-    setVerificandoCat(false)
+  // Busca os itens dos editais da lista (pelo navegador) e reavalia com
+  // CATMAT/CATSER, palavras-chave nos itens e histórico da empresa
+  async function conferirItens(alvos) {
+    const fila = alvos.filter(o => !(o.op.numeroPNCP in itensVerif)).slice(0, 40).map(o => o.op.numeroPNCP)
+    if (!fila.length) return
+    let feitos = 0, i = 0
+    setConferindo(`Conferindo itens: 0/${fila.length}`)
+    const trabalhar = async () => {
+      while (i < fila.length) {
+        const num = fila[i++]
+        const itens = await buscarItensNoNavegador(num).catch(() => null)
+        // null = o PNCP não respondeu: guarda [] só se veio resposta, para poder tentar de novo
+        if (itens !== null) setItensVerif(m => ({ ...m, [num]: itens }))
+        setConferindo(`Conferindo itens: ${++feitos}/${fila.length}`)
+      }
+    }
+    await Promise.all([trabalhar(), trabalhar(), trabalhar()])
+    setConferindo('')
   }
 
   async function salvarPerfil() {
@@ -149,7 +206,7 @@ export default function OportunidadesPage() {
     const r = await fetch('/api/licitacoes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        empresa_id: empresaSel,
+        empresa_id: op.empresaId || empresaSel,
         numeroPNCP: op.numeroPNCP, numeroEdital: op.numeroEdital, objeto: op.objeto,
         orgao: op.orgao, uasg: op.uasg, uf: op.uf, valor: op.valor,
         dataPublicacao: op.dataPublicacao, dataAbertura: op.dataAbertura, dataLimite: op.dataLimite,
@@ -164,17 +221,60 @@ export default function OportunidadesPage() {
   }
 
   const termos = listaDe(f.palavrasChave)
+  const historico = ctx?.historico || []
+  const temCriterio = termos.length > 0 || listaDe(f.catmat).length > 0 || listaDe(f.catser).length > 0 || historico.length > 0
+
+  const ordenar = (l, pontos) => {
+    if (ordem === 'relevancia') l.sort((a, b) => pontos(b) - pontos(a) || b.op.valorNum - a.op.valorNum)
+    if (ordem === 'prazo') l.sort((a, b) => (diasAte(a.op.dataLimite) ?? 999) - (diasAte(b.op.dataLimite) ?? 999))
+    if (ordem === 'valor') l.sort((a, b) => b.op.valorNum - a.op.valorNum)
+    return l
+  }
+
+  // Busca manual: cada resultado avaliado contra perfil + histórico + plataforma
+  const avaliadas = useMemo(() => {
+    if (!res) return []
+    return res.map(op => ({
+      op,
+      av: avaliarOportunidade({ op, perfil: f, historico, itens: op.numeroPNCP in itensVerif ? itensVerif[op.numeroPNCP] : null }),
+      plat: marcarPlataforma(op, ctx?.indice || indiceVazio),
+    })).filter(o => !o.av.excluida)
+  }, [res, f, historico, itensVerif, ctx])
 
   const lista = useMemo(() => {
-    if (!res) return []
-    const l = [...res]
-    if (ordem === 'relevancia') l.sort((a, b) => (b.catalogoCasado?.length || 0) - (a.catalogoCasado?.length || 0) || b.relevancia.pontos - a.relevancia.pontos || b.valorNum - a.valorNum)
-    if (ordem === 'prazo') l.sort((a, b) => (diasAte(a.dataLimite) ?? 999) - (diasAte(b.dataLimite) ?? 999))
-    if (ordem === 'valor') l.sort((a, b) => b.valorNum - a.valorNum)
-    return l
-  }, [res, ordem])
+    const filtrar = !buscaDirigida && temCriterio && soAderentes
+    return ordenar(avaliadas.filter(o => !filtrar || o.av.pontos > 0), o => pontuacaoFinal(o.av, o.plat))
+  }, [avaliadas, buscaDirigida, temCriterio, soAderentes, ordem]) // eslint-disable-line react-hooks/exhaustive-deps
+  const ocultas = avaliadas.length - lista.length
+  const pendentesItens = lista.filter(o => !(o.op.numeroPNCP in itensVerif)).length
 
-  const totalValor = lista.reduce((s, o) => s + (o.valorNum || 0), 0)
+  // Cruzamento diário: o que o servidor achou + marcação ao vivo da plataforma
+  const listaCruz = useMemo(() => {
+    if (!cruz) return []
+    const l = cruz.oportunidades.map(o => ({
+      op: o,
+      av: { motivos: o.motivos, pontos: o.pontos, historico: o.detalhe?.historico || [],
+        itensComPalavra: o.detalhe?.itensComPalavra || [], itensVerificados: o.detalhe?.itensVerificados ?? null },
+      plat: empresaSel && ctx ? marcarPlataforma(o, ctx.indice) : null,
+    })).filter(o => !ocultarCadastradas || (!o.plat?.cadastrada && !['ok', 'descartada', 'dup'].includes(salvos[o.op.numeroPNCP])))
+    return ordenar(l, o => o.op.pontos)
+  }, [cruz, ctx, empresaSel, ocultarCadastradas, salvos, ordem]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const nomeEmpresa = id => empresas.find(e => String(e.id) === String(id))?.nome || ''
+  const card = o => (
+    <CardOportunidade key={(o.op.empresaId || '') + o.op.numeroPNCP}
+      op={o.op} av={o.av} plat={o.plat} termos={termos}
+      estado={salvos[o.op.numeroPNCP]} somenteConsulta={somenteConsulta}
+      podeGravar={!!(o.op.empresaId || empresaSel)}
+      empresaNome={!empresaSel && o.op.empresaId ? nomeEmpresa(o.op.empresaId) : ''}
+      nova={vista === 'cruzamento' && ehHoje(o.op.encontradaEm)}
+      onSalvar={() => gravar(o.op)} onDescartar={() => setDescartando(o.op)} />
+  )
+
+  const ult = cruz?.ultimaExecucao
+  const nVendidos = historico.filter(h => h.origem !== 'cotou').length
+
+  const totalValor = lista.reduce((s, o) => s + (o.op.valorNum || 0), 0)
 
   return (
     <div>
@@ -182,14 +282,113 @@ export default function OportunidadesPage() {
         <div>
           <h2 className="sec-title">Oportunidades</h2>
           <p className="sec-sub">
-            Busca no PNCP · {empresaNome ? 'perfil de ' + empresaNome : 'selecione uma empresa para usar o perfil salvo'}
+            {vista === 'cruzamento'
+              ? 'Editais do PNCP cruzados com o perfil, o histórico de itens e o que já está na plataforma'
+              : 'Busca no PNCP · ' + (empresaNome ? 'perfil de ' + empresaNome : 'selecione uma empresa para usar o perfil salvo')}
           </p>
         </div>
-        <button className="filtro-btn" onClick={() => setFiltrosAbertos(a => !a)}>
-          {filtrosAbertos ? '▲ Ocultar filtros' : '▼ Mostrar filtros'}
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="vista-toggle" style={{ marginLeft: 0 }}>
+            <button className={vista === 'cruzamento' ? 'on' : ''} onClick={() => setVista('cruzamento')}>🎯 Cruzamento diário</button>
+            <button className={vista === 'busca' ? 'on' : ''} onClick={() => setVista('busca')}>🔎 Busca manual</button>
+          </div>
+          {vista === 'busca' && (
+            <button className="filtro-btn" onClick={() => setFiltrosAbertos(a => !a)}>
+              {filtrosAbertos ? '▲ Ocultar filtros' : '▼ Mostrar filtros'}
+            </button>
+          )}
+        </div>
       </div>
 
+      {vista === 'cruzamento' && (
+        <>
+          <div className="cruz-info">
+            {ult ? (
+              <>
+                Última rodada: <strong>{dataHora(ult.inicio)}</strong> ({ORIGEM_EXEC[ult.origem] || ult.origem})
+                {' · '}{ult.publicacoes} edital(is) abertos analisados · itens conferidos em {ult.itensConsultados}
+                {' · '}<strong>{ult.novas}</strong> nova(s) oportunidade(s)
+                {ult.diagnostico && (
+                  <details style={{ marginTop: 4 }}>
+                    <summary style={{ cursor: 'pointer', fontSize: 11.5, color: '#64748B' }}>detalhes da rodada</summary>
+                    <ul style={{ margin: '4px 0 0 16px', fontSize: 11.5, color: '#64748B' }}>
+                      {String(ult.diagnostico).split(' | ').map((d, i) => <li key={i}>{d}</li>)}
+                    </ul>
+                  </details>
+                )}
+              </>
+            ) : 'O cruzamento ainda não rodou. Ele roda sozinho todo dia às 07h30 — ou clique em "Cruzar agora".'}
+            {empresaSel && ctx && (
+              <div style={{ marginTop: 6, color: '#475569' }}>
+                Cruzando para <strong>{empresaNome}</strong>: {termos.length} palavra(s)-chave
+                {' · '}{listaDe(f.catmat).length + listaDe(f.catser).length} código(s) CATMAT/CATSER
+                {' · '}histórico de {historico.length} item(ns) ({nVendidos} vendido(s)/em ata, {historico.length - nVendidos} cotado(s))
+                {' · '}estados {f.ufs || 'RJ'}
+                {!termos.length && !historico.length && !listaDe(f.catmat).length && !listaDe(f.catser).length && (
+                  <div style={{ color: '#B45309', fontWeight: 700, marginTop: 4 }}>
+                    ⚠️ Esta empresa não tem perfil nem histórico de itens — o cruzamento não tem com o que comparar.
+                    Cadastre palavras-chave em “Busca manual” e salve como perfil.
+                  </div>
+                )}
+              </div>
+            )}
+            {!empresaSel && <div style={{ marginTop: 6, color: '#475569' }}>Mostrando todas as empresas. Selecione uma na barra lateral para ver as marcações da plataforma e cruzar agora.</div>}
+          </div>
+
+          <div className="barra-res">
+            <div>
+              <strong>{listaCruz.length}</strong> oportunidade{listaCruz.length !== 1 ? 's' : ''}
+              {carregandoCruz && <span style={{ color: '#94A3B8' }}> · carregando...</span>}
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}>
+                <input type="checkbox" checked={ocultarCadastradas} onChange={e => setOcultarCadastradas(e.target.checked)} />
+                ocultar já cadastradas
+              </label>
+              <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}>
+                <input type="checkbox" checked={verEncerradas} onChange={e => setVerEncerradas(e.target.checked)} />
+                incluir prazo encerrado
+              </label>
+              <select className="ordem-sel" value={ordem} onChange={e => setOrdem(e.target.value)}>
+                <option value="relevancia">Mais aderentes</option>
+                <option value="prazo">Prazo mais próximo</option>
+                <option value="valor">Maior valor</option>
+              </select>
+              {!somenteConsulta && empresaSel && (
+                <>
+                  <select className="ordem-sel" value={diasCruzar} onChange={e => setDiasCruzar(Number(e.target.value))} disabled={cruzando}>
+                    {[1, 2, 3, 5, 7].map(d => <option key={d} value={d}>publicados em {d} dia{d > 1 ? 's' : ''}</option>)}
+                  </select>
+                  <button className="iBtn iBtn-up" onClick={cruzarAgora} disabled={cruzando}>
+                    {cruzando ? 'Cruzando... (pode levar 1–3 min)' : '🔄 Cruzar agora'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {erroCruz && <div className="l-err" style={{ marginTop: 10 }}><strong>{erroCruz}</strong></div>}
+          {resumoCruz && (
+            <div className="aviso-box" style={{ marginTop: 10 }}>
+              Cruzamento concluído: {resumoCruz.publicacoes} edital(is) abertos analisados, itens conferidos em {resumoCruz.itensConsultados},
+              {' '}<strong>{resumoCruz.novas}</strong> oportunidade(s) nova(s).
+              {resumoCruz.diagnosticoLista?.length > 0 && (
+                <ul style={{ margin: '6px 0 0 16px', fontSize: 11.5 }}>{resumoCruz.diagnosticoLista.map((d, i) => <li key={i}>{d}</li>)}</ul>
+              )}
+            </div>
+          )}
+
+          {cruz && !listaCruz.length && !carregandoCruz && (
+            <div className="aviso-box" style={{ marginTop: 10 }}>
+              Nenhuma oportunidade cruzada {ocultarCadastradas ? 'pendente ' : ''}no momento.
+              {empresaSel ? ' Rode “Cruzar agora” com um período maior, ou revise o perfil na Busca manual.' : ''}
+            </div>
+          )}
+          {listaCruz.map(card)}
+        </>
+      )}
+
+      {vista === 'busca' && (<>
       {filtrosAbertos && (
         <div className="form-card">
           <div className="filtro-linha">
@@ -308,11 +507,20 @@ export default function OportunidadesPage() {
             <div>
               <strong>{lista.length}</strong> oportunidade{lista.length !== 1 ? 's' : ''}
               {totalValor > 0 && <> · R$ {totalValor.toLocaleString('pt-BR', { maximumFractionDigits: 0 })} em jogo</>}
+              {ocultas > 0 && <span style={{ color: '#94A3B8' }}> · {ocultas} sem aderência pelo objeto (ocultas)</span>}
             </div>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              {(listaDe(f.catmat).length > 0 || listaDe(f.catser).length > 0) && (
-                <button className="iBtn" onClick={verificarCat} disabled={verificandoCat}>
-                  {verificandoCat ? 'Verificando itens...' : '🔍 Conferir CATMAT/CATSER'}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              {!buscaDirigida && temCriterio && (
+                <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}
+                  title="Desmarque para ver também os editais de objeto genérico e conferir os itens deles">
+                  <input type="checkbox" checked={soAderentes} onChange={e => setSoAderentes(e.target.checked)} />
+                  só com aderência
+                </label>
+              )}
+              {temCriterio && pendentesItens > 0 && (
+                <button className="iBtn" onClick={() => conferirItens(lista)} disabled={!!conferindo}
+                  title="Abre os itens dos editais da lista e cruza com CATMAT/CATSER, palavras-chave e o histórico da empresa">
+                  {conferindo || `🔍 Conferir itens (${Math.min(pendentesItens, 40)})`}
                 </button>
               )}
               <select className="ordem-sel" value={ordem} onChange={e => setOrdem(e.target.value)}>
@@ -323,60 +531,23 @@ export default function OportunidadesPage() {
             </div>
           </div>
 
+          {ocultas > 0 && soAderentes && (
+            <p className="dica-menus" style={{ margin: '6px 0 10px' }}>
+              Edital de objeto genérico (“aquisição de material de consumo”) pode ter o nosso produto nos itens:
+              desmarque “só com aderência” e use “Conferir itens”.
+            </p>
+          )}
+
           {lista.length === 0 && (
             <div className="aviso-box">
               Nenhuma oportunidade com esses filtros. Tente ampliar o período, reduzir palavras-chave ou incluir mais estados.
             </div>
           )}
 
-          {lista.map(op => {
-            const st = salvos[op.numeroPNCP]
-            const dd = diasAte(op.dataLimite)
-            const urgente = dd !== null && dd <= 3
-            return (
-              <div className={'op-card' + (urgente ? ' urgente' : '')} key={op.numeroPNCP}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="op-tags">
-                    <span className="tag-mod">{op.modalidade}</span>
-                    {op.srp === 'Sim' && <span className="tag-srp">SRP</span>}
-                    {op.catalogoCasado?.length > 0 && <span className="tag-cat">CATMAT/CATSER {op.catalogoCasado.join(', ')}</span>}
-                    {op.relevancia?.casadas?.map(c => <span className="tag-kw" key={c}>{c}</span>)}
-                  </div>
-                  <div className="op-obj">{destacar(op.objeto, termos)}</div>
-                  <div className="op-meta">
-                    {op.orgao}{op.uasg ? ' · UASG ' + op.uasg : ''}{op.municipio ? ' · ' + op.municipio : ''}/{op.uf}
-                    {op.portal ? ' · ' + op.portal : ''}
-                  </div>
-                  <div className="op-linha">
-                    {op.valor && <span className="op-valor">{op.valor}</span>}
-                    {dd !== null && (
-                      <span className={'op-prazo' + (urgente ? ' urg' : '')}>
-                        {dd < 0 ? 'encerrada' : dd === 0 ? 'encerra hoje' : `${dd} dia${dd > 1 ? 's' : ''} para a proposta`}
-                      </span>
-                    )}
-                    {op.dataLimite && <span style={{ color: '#94A3B8' }}>até {op.dataLimite}</span>}
-                  </div>
-                </div>
-
-                <div className="op-acoes">
-                  {op.link && <a href={op.link} target="_blank" rel="noreferrer" className="iBtn">↗ Edital</a>}
-                  {!somenteConsulta && (
-                    st === 'ok' ? <span className="pill pill-green">✓ salva</span>
-                    : st === 'descartada' ? <span className="pill pill-gray">✓ descartada</span>
-                    : st === 'dup' ? <span className="pill pill-gray">já registrada</span>
-                    : <>
-                        <button className="iBtn iBtn-up" disabled={st === 'salvando' || !empresaSel} onClick={() => gravar(op)}>
-                          {st === 'salvando' ? '...' : '+ Licitações'}
-                        </button>
-                        <button className="iBtn" disabled={!empresaSel} onClick={() => setDescartando(op)}>Descartar</button>
-                      </>
-                  )}
-                </div>
-              </div>
-            )
-          })}
+          {lista.map(card)}
         </>
       )}
+      </>)}
 
       {descartando && (
         <ModalDescarte

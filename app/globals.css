@@ -295,6 +295,22 @@ body{font-family:'Manrope',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-seri
 .tag-srp{background:#145653;color:#B9A06B}
 .tag-cat{background:#DCFCE7;color:#166534}
 .tag-kw{background:#FEF3C7;color:#92400E}
+/* Cruzamento PNCP × empresa */
+.tag-hist{background:#145653;color:#F3EFE7}
+.tag-emp{background:#2E2D2F;color:#F3EFE7}
+.tag-nova{background:#DC2626;color:#fff}
+.op-plat{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.op-plat span{font-size:11px;font-weight:700;padding:2px 9px;border-radius:10px}
+.plat-cad{background:#DCFCE7;color:#166534}
+.plat-desc{background:#F1F5F9;color:#475569}
+.plat-org{background:#F3EFE7;color:#145653;border:1px solid #E7DFC9}
+.op-det-btn{border:none;background:none;padding:0;margin-top:7px;font-family:inherit;font-size:11.5px;font-weight:700;color:#145653;cursor:pointer}
+.op-det{margin-top:6px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:6px 10px;font-size:12px;color:#334155}
+.op-det-linha{padding:5px 0;border-bottom:1px dashed #E2E8F0;line-height:1.4}
+.op-det-linha:last-child{border-bottom:none}
+.op-det-seta{color:#145653;font-weight:600;margin-top:2px}
+.cruz-info{background:#F3EFE7;border:1px solid #E7DFC9;border-radius:10px;padding:10px 14px;font-size:12.5px;color:#2E2D2F;margin:12px 0}
+.cruz-info strong{color:#145653}
 .op-obj{font-size:13.5px;font-weight:600;color:#145653;line-height:1.45}
 .op-obj mark{background:#FEF08A;color:inherit;padding:0 1px;border-radius:2px}
 .op-meta{font-size:11.5px;color:#94A3B8;margin-top:4px}

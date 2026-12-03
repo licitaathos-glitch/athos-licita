@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
-import { lerAba, adicionarLinha, garantirAba } from '@/lib/google'
+import { lerAba, adicionarLinhas, garantirAba } from '@/lib/google'
 import { chamarGAS } from '@/lib/gas'
-import { buscarPNCP } from '@/lib/pncp'
-import { ABA_CRITERIOS, aplicarPerfil, listaDe } from '@/lib/perfilBusca'
+import {
+  ABA_CRUZ, COLS_CRUZ, executarCruzamento, ultimaExecucao, linhaParaOportunidade, isoDeBR, hojeBRT,
+} from '@/lib/cruzamentoServidor'
 import { empresaAtiva } from '@/lib/auth'
 import { certidoesEmAlerta, atasEmAlerta, sessoesAmanha, montarEmailDiario } from '@/lib/alertas'
 
@@ -59,14 +60,28 @@ export async function GET(req) {
 
   const resumo = []
   try {
-    const [empresas, documentos, atas, licitacoes, criterios, usuarios] = await Promise.all([
-      lerAba('Empresas'), lerAba('Documentos'), lerAba('Atas'), lerAba('Licitacoes'), lerAba(ABA_CRITERIOS), lerAba('Usuarios'),
+    const [empresas, documentos, atas, licitacoes, usuarios] = await Promise.all([
+      lerAba('Empresas'), lerAba('Documentos'), lerAba('Atas'), lerAba('Licitacoes'), lerAba('Usuarios'),
     ])
     await garantirAba(ABA_ENVIADAS, ['chave', 'empresaId', 'numeroPNCP', 'enviadoEm'])
     const jaEnviadas = new Set((await lerAba(ABA_ENVIADAS)).map(e => e.chave))
 
     const empresasPorId = Object.fromEntries(empresas.filter(e => e.id).map(e => [String(e.id).trim(), e.nome]))
-    const perfilPorEmpresa = Object.fromEntries(criterios.map(c => [String(c.empresaId || '').trim(), c]))
+
+    // Novas oportunidades vêm do CRUZAMENTO PNCP × empresas, que roda às 07h30
+    // (/api/cron/cruzamento-pncp). Se ele não rodou nas últimas 20 h (falhou,
+    // ou o agendamento ainda não existe), roda aqui mesmo antes de montar os e-mails.
+    let erroCruzamento = null
+    try {
+      const ult = await ultimaExecucao()
+      const recente = ult && (Date.now() - Date.parse(ult.inicio)) < 20 * 3600 * 1000
+      if (!recente) await executarCruzamento({ dias: 1, prazoMs: 150000, origem: 'alerta' })
+    } catch (e) { erroCruzamento = e.message }
+    await garantirAba(ABA_CRUZ, COLS_CRUZ)
+    const cruzadas = (await lerAba(ABA_CRUZ)).map(linhaParaOportunidade)
+    const jaNaPlataforma = new Set(licitacoes.map(l => String(l.empresaId || '').trim() + '|' + String(l.numeroPNCP || '').trim()))
+    const hoje = hojeBRT()
+    const doisDias = Date.now() - 2 * 86400000
 
     const certAlerta = certidoesEmAlerta(documentos, empresasPorId, 7)
     const ataAlerta = atasEmAlerta(atas, 30)
@@ -79,28 +94,17 @@ export async function GET(req) {
       const atasVenc = ataAlerta.filter(a => a.empresaId === id)
       const sessoes = sessaoAlerta.filter(s => s.empresaId === id)
 
-      // Busca de novas oportunidades — só roda se a empresa tiver um perfil configurado
-      let oportunidades = []
-      let erroOportunidades = null
-      const perfil = perfilPorEmpresa[id]
-      if (perfil && (listaDe(perfil.palavrasChave).length || listaDe(perfil.ufs).length)) {
-        try {
-          const r = await buscarPNCP({
-            dias: 1,
-            ufs: listaDe(perfil.ufs).length ? listaDe(perfil.ufs) : ['RJ'],
-            modalidades: listaDe(perfil.modalidades).length ? listaDe(perfil.modalidades).map(Number) : [6, 8],
-            termo: '', // o filtro fino é feito pelo aplicarPerfil, que também trata exclusões
-          })
-          if (!r.resultados.length && r.diagnostico.some(d => /HTTP|Erro/i.test(d))) {
-            erroOportunidades = r.diagnostico[0]
-          } else {
-            const filtradas = aplicarPerfil(r.resultados, perfil)
-            oportunidades = filtradas.filter(o => !jaEnviadas.has(id + '|' + o.numeroPNCP)).slice(0, 15)
-          }
-        } catch (e) {
-          erroOportunidades = e.message
-        }
-      }
+      // Oportunidades cruzadas para esta empresa: achadas nos últimos 2 dias,
+      // ainda abertas, não avisadas antes e que ninguém cadastrou nesse meio-tempo
+      const oportunidades = cruzadas
+        .filter(o => o.empresaId === id &&
+          Date.parse(o.encontradaEm) >= doisDias &&
+          (!isoDeBR(o.dataLimite) || isoDeBR(o.dataLimite) >= hoje) &&
+          !jaEnviadas.has(id + '|' + o.numeroPNCP) &&
+          !jaNaPlataforma.has(id + '|' + o.numeroPNCP))
+        .sort((a, b) => b.pontos - a.pontos)
+        .slice(0, 15)
+      const erroOportunidades = erroCruzamento
 
       const html = montarEmailDiario({
         empresaNome: empresa.nome, certidoes, atas: atasVenc, sessoes, oportunidades, erroOportunidades,
@@ -121,12 +125,11 @@ export async function GET(req) {
           certidoes: certidoes.length, atas: atasVenc.length, sessoes: sessoes.length, oportunidades: oportunidades.length,
         })
         // registra as oportunidades já avisadas, para não repetir amanhã
-        for (const o of oportunidades) {
-          await adicionarLinha(ABA_ENVIADAS, {
-            chave: id + '|' + o.numeroPNCP, empresaId: id, numeroPNCP: o.numeroPNCP,
-            enviadoEm: new Date().toISOString(),
-          })
-        }
+        // (uma gravação só para todas, em vez de duas chamadas por oportunidade)
+        await adicionarLinhas(ABA_ENVIADAS, oportunidades.map(o => ({
+          chave: id + '|' + o.numeroPNCP, empresaId: id, numeroPNCP: o.numeroPNCP,
+          enviadoEm: new Date().toISOString(),
+        })))
       } else {
         resumo.push({ empresa: empresa.nome, enviado: false, motivo: 'nada a alertar hoje' })
       }
