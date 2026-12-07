@@ -458,7 +458,14 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
 
       // Edital primeiro: se algo falhar no meio, o mais importante já chegou
       const nomeDe = a => a.nomeArquivo || a.titulo || 'documento'
-      const lista = [...r.arquivos].sort((a, b) => Number(/edital/i.test(nomeDe(b))) - Number(/edital/i.test(nomeDe(a))))
+      // Edital, depois termo de referência, depois o resto
+      const ordem = a => {
+        const n = (nomeDe(a) + ' ' + (a.tipo || '')).toLowerCase()
+        if (/edital/.test(n)) return 0
+        if (/termo\s*de\s*refer|\btr\b/.test(n)) return 1
+        return 2
+      }
+      const lista = [...r.arquivos].sort((a, b) => ordem(a) - ordem(b))
       setProgAnexos({ etapa: 'anexando', itens: lista.map(a => ({ nome: nomeDe(a), status: 'espera' })) })
 
       // 2) um arquivo por vez, cada um aparece e é anexado ao chegar
@@ -467,6 +474,9 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         if (pararAnexosRef.current) { parou = true; break }
         const a = lista[i], nome = nomeDe(a)
         if (anexosRef.current.some(x => x.nome === nome)) { marcar(i, { status: 'ok', erro: 'já estava anexado' }); certos++; continue }
+        // Anexado antes com o nome sem o tipo (ex.: "13" em vez de "Edital - 13"):
+        // anexa de novo com o nome certo e tira o antigo, para a IA reconhecer
+        const nomeAntigo = a.nomeOriginal && a.nomeOriginal !== nome ? a.nomeOriginal : ''
         marcar(i, { status: 'enviando' })
         try {
           const up = await anexarArquivoPNCP({ url: a.url, nomeArquivo: nome, empresaNome })
@@ -474,8 +484,10 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
             certos++
             marcar(i, { status: 'ok' })
             setAnexos(l => {
-              const todos = [...l, { nome: up.nome || nome, url: up.url, id: up.id }]
-              if (!l.length) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
+              const novo = { nome: up.nome || nome, url: up.url, id: up.id }
+              const iAntigo = nomeAntigo ? l.findIndex(x => x.nome === nomeAntigo || x.nome === nomeAntigo + '.pdf') : -1
+              const todos = iAntigo >= 0 ? l.map((x, j) => j === iAntigo ? novo : x) : [...l, novo]
+              if (!l.length || iAntigo === 0) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
               return todos
             })
           } else {
