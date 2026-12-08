@@ -2,6 +2,7 @@
 import { Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { gerarResumoItens } from '@/lib/checklist'
+import { STATUS_EXIGENCIA, statusFinal, textoQuantitativo, veredito, nomeDocAcervo } from '@/lib/acervo'
 
 const brl = v => (v || v === 0) ? Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : null
 
@@ -10,6 +11,8 @@ function ResumoConteudo() {
   const id = params.get('id')
   const [lic, setLic] = useState(null)
   const [erro, setErro] = useState('')
+  // Comparação qualificação técnica x acervo (se já foi feita na fase Em análise)
+  const [qt, setQt] = useState(null)
 
   useEffect(() => {
     if (!id) return
@@ -19,6 +22,13 @@ function ResumoConteudo() {
       if (!l) { setErro('Licitação não encontrada.'); return }
       setLic(l)
     }).catch(() => setErro('Erro de conexão.'))
+  }, [id])
+
+  useEffect(() => {
+    if (!id) return
+    fetch('/api/licitacoes/qualificacao-tecnica?licitacaoId=' + encodeURIComponent(id))
+      .then(r => r.json()).then(r => { if (r.sucesso && r.analise?.exigencias?.length) setQt(r) })
+      .catch(() => {})
   }, [id])
 
   if (erro) return <div style={{ padding: 40, textAlign: 'center', color: '#DC2626' }}>{erro}</div>
@@ -84,13 +94,39 @@ function ResumoConteudo() {
             <h2 className="rel-h2">Qualificação, prazos e condições</h2>
             {analiseGeral && <p className="rel-texto" style={{ fontWeight: 600 }}>{analiseGeral}</p>}
             {resumoItens.map((it, i) => (
-              <p className="rel-texto" key={i} style={{ marginBottom: 10 }}>
+              <p className="rel-texto" key={i} style={{ marginBottom: 10, whiteSpace: 'pre-line' }}>
                 <strong style={{ textTransform: 'uppercase', display: 'block' }}>{it.label}</strong>
                 {it.resposta}{it.detalhe ? ' — ' + it.detalhe : ''}
               </p>
             ))}
           </>
         )}
+
+        {qt && (() => {
+          const v = veredito(qt.analise)
+          const nomeDoc = nomeDocAcervo(qt.acervo)
+          return (
+            <>
+              <h2 className="rel-h2">Qualificação técnica x acervo da empresa</h2>
+              {v && <p className="rel-texto" style={{ fontWeight: 600 }}>
+                {v.total} exigência(s) técnica(s): {[v.atende && `${v.atende} atendida(s)`, v.parcial && `${v.parcial} parcialmente`, v.nao_atende && `${v.nao_atende} não atendida(s)`, v.verificar && `${v.verificar} a verificar`].filter(Boolean).join(', ')}.
+              </p>}
+              {qt.analise.exigencias.map((ex, i) => {
+                const st = STATUS_EXIGENCIA[statusFinal(ex)] || STATUS_EXIGENCIA.verificar
+                const docs = (ex.avaliacao?.documentos || []).map(d => nomeDoc(d.id)).filter(Boolean)
+                return (
+                  <p className="rel-texto" key={i} style={{ marginBottom: 8, borderLeft: `3px solid ${st.cor}`, paddingLeft: 8 }}>
+                    <strong>{ex.descricao}</strong>{textoQuantitativo(ex) ? ` — ${textoQuantitativo(ex)}` : ''}{ex.referencia ? ` [${ex.referencia}]` : ''}
+                    <br /><span style={{ color: st.cor, fontWeight: 700 }}>{st.ico} {st.nome}</span>
+                    {docs.length ? ` — ${docs.join('; ')}` : ''}
+                    {ex.avaliacao?.falta && statusFinal(ex) !== 'atende' ? <><br />Falta: {ex.avaliacao.falta}</> : null}
+                    {ex.ajuste?.nota ? <><br />Nota: {ex.ajuste.nota}</> : null}
+                  </p>
+                )
+              })}
+            </>
+          )
+        })()}
 
         {obs && (
           <>

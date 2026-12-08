@@ -3,6 +3,31 @@ import { lerAba, atualizarLinha } from '@/lib/google'
 import { getUsuarioFromReq, podeAcessarMenu } from '@/lib/auth'
 import { chamarGAS } from '@/lib/gas'
 import { gerarResumoItens } from '@/lib/checklist'
+import { analiseQualTecnicaDaLicitacao } from '@/lib/acervoServidor'
+import { STATUS_EXIGENCIA, statusFinal, textoQuantitativo, veredito, nomeDocAcervo } from '@/lib/acervo'
+
+const escH = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+// Bloco "qualificação técnica x acervo" — este e-mail vai para o cliente
+// (a própria empresa), então pode dizer o que atende e o que falta.
+function htmlQualTecnica(qt) {
+  if (!qt) return ''
+  const v = veredito(qt.analise)
+  const nomeDoc = nomeDocAcervo(qt.acervo)
+  const linhas = qt.analise.exigencias.map(ex => {
+    const st = STATUS_EXIGENCIA[statusFinal(ex)] || STATUS_EXIGENCIA.verificar
+    const docs = (ex.avaliacao?.documentos || []).map(d => nomeDoc(d.id)).filter(Boolean)
+    const q = textoQuantitativo(ex)
+    return `<p style="margin:0 0 9px;padding-left:8px;border-left:3px solid ${st.cor};font-size:12.5px;color:#2E2D2F">
+      <strong>${escH(ex.descricao)}</strong>${q ? ' — ' + escH(q) : ''}${ex.referencia ? ' [' + escH(ex.referencia) + ']' : ''}<br>
+      <span style="color:${st.cor};font-weight:700">${st.ico} ${st.nome}</span>${docs.length ? ' — ' + escH(docs.join('; ')) : ''}
+      ${ex.avaliacao?.falta && statusFinal(ex) !== 'atende' ? '<br>Falta: ' + escH(ex.avaliacao.falta) : ''}</p>`
+  }).join('')
+  const cab = v ? `${v.total} exigência(s): ${[v.atende && v.atende + ' atendida(s)', v.parcial && v.parcial + ' parcialmente', v.nao_atende && v.nao_atende + ' não atendida(s)', v.verificar && v.verificar + ' a verificar'].filter(Boolean).join(', ')}.` : ''
+  return `<p style="font-size:13px;margin:0 0 6px;color:#374151;font-weight:700">Qualificação técnica x acervo da empresa</p>
+    ${cab ? `<p style="font-size:12.5px;margin:0 0 8px;color:#374151">${cab}</p>` : ''}
+    <div style="background:#FFFDF8;border:1px solid #E7E1D5;padding:12px;border-radius:8px;margin:0 0 14px">${linhas}</div>`
+}
 
 export async function POST(req) {
   const usuario = await getUsuarioFromReq(req)
@@ -26,7 +51,9 @@ export async function POST(req) {
     try { anexos = JSON.parse(l.anexosJson || '[]') } catch {}
     if (!anexos.length && l.anexoDriveUrl) anexos = [{ nome: 'Edital', url: l.anexoDriveUrl }]
 
+    const qt = await analiseQualTecnicaDaLicitacao(licitacaoId, l.empresaId)
     const html = montarEmailResumo({
+      qtHtml: htmlQualTecnica(qt),
       numeroEdital: l.numeroEdital, orgao: l.orgao, uf: l.uf, objeto: l.objeto,
       valor: l.valor, link: l.link, dataSessao: l.dataSessao || l.dataLimite || l.dataAbertura,
       resumoItens, analiseGeral, anexos, observacao: l.observacaoDisputa || '',
@@ -55,11 +82,11 @@ export async function POST(req) {
   }
 }
 
-function montarEmailResumo({ numeroEdital, orgao, uf, objeto, valor, link, dataSessao, resumoItens, analiseGeral, anexos, observacao }) {
+function montarEmailResumo({ qtHtml = '', numeroEdital, orgao, uf, objeto, valor, link, dataSessao, resumoItens, analiseGeral, anexos, observacao }) {
   const itensHtml = resumoItens.map(it => `
     <p style="margin:0 0 10px">
       <strong style="text-transform:uppercase;display:block;font-size:11.5px;color:#145653;letter-spacing:.03em">${it.label}</strong>
-      <span style="font-size:12.5px;color:#2E2D2F">${it.resposta}${it.detalhe ? ' — ' + it.detalhe : ''}</span>
+      <span style="font-size:12.5px;color:#2E2D2F">${it.resposta}${it.detalhe ? ' — ' + String(it.detalhe).replace(/\n/g, '<br>') : ''}</span>
     </p>`).join('')
 
   return `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#F3EFE7;font-family:-apple-system,sans-serif">
@@ -82,6 +109,7 @@ function montarEmailResumo({ numeroEdital, orgao, uf, objeto, valor, link, dataS
       </table>
       ${analiseGeral ? `<p style="font-size:13px;color:#2E2D2F;font-weight:700;margin:0 0 14px;line-height:1.6">${analiseGeral}</p>` : ''}
       ${itensHtml ? `<div style="background:#F8FAFC;padding:14px;border-radius:8px;margin:0 0 14px">${itensHtml}</div>` : ''}
+      ${qtHtml}
       ${observacao ? `<p style="font-size:13px;margin:0 0 6px;color:#374151;font-weight:700">Observações</p>
         <p style="font-size:12.5px;color:#2E2D2F;margin:0 0 14px">${observacao}</p>` : ''}
       ${anexos.length ? `<p style="font-size:13px;margin:0 0 6px;color:#374151;font-weight:700">Anexos</p>

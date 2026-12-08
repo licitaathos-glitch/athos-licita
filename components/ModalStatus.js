@@ -6,6 +6,7 @@ import { gerarResumoItens } from '@/lib/checklist'
 import { TIPOS_EVENTO, tipoEventoInfo } from '@/lib/tiposEvento'
 import PainelCotacao from '@/components/PainelCotacao'
 import PainelDocumentos from '@/components/PainelDocumentos'
+import PainelQualificacaoTecnica from '@/components/PainelQualificacaoTecnica'
 import Toggle from '@/components/Toggle'
 import { enviarAoGAS } from '@/lib/gasClient'
 import { precoProposta, precoLance } from '@/lib/preco'
@@ -303,6 +304,25 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
     setAnalisandoIA(false)
   }
 
+  // A análise detalhada de qualificação técnica (painel próprio) substitui o
+  // texto genérico do item "Qualificação técnica" do resumo — e grava na hora,
+  // como o resumo da IA, para o PDF/e-mail/cotação já saírem com o detalhe.
+  async function aplicarResumoQualTec(texto) {
+    if (!texto) return
+    const novo = { ...chkDados, qualTecnica: { resposta: 'S', detalhe: texto } }
+    setChkDados(novo)
+    try {
+      await fetch('/api/licitacoes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: lic.id, empresa_id: lic.empresa_id, objeto: lic.objeto,
+          checklistJson: JSON.stringify({ ...novo, _riscos: resumoRiscos }),
+        }),
+      })
+      if (onAtualizado) onAtualizado()
+    } catch {}
+  }
+
   const set = (k, v) => setF(o => ({ ...o, [k]: v }))
   const setItem = (i, k, v) => setItens(a => a.map((it, j) => j === i ? { ...it, [k]: v } : it))
 
@@ -458,7 +478,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                         {itensResumo.length > 0 ? itensResumo.map((it, i) => (
                           <p key={i} style={{ fontSize: 12.5, marginBottom: 8, lineHeight: 1.5 }}>
                             <strong style={{ textTransform: 'uppercase', display: 'block', color: '#145653', fontSize: 11.5 }}>{it.label}</strong>
-                            <span style={{ color: '#374151' }}>{it.resposta}{it.detalhe ? ' — ' + it.detalhe : ''}</span>
+                            <span style={{ color: '#374151', whiteSpace: 'pre-line' }}>{it.resposta}{it.detalhe ? ' — ' + it.detalhe : ''}</span>
                           </p>
                         )) : <span style={{ color: '#94A3B8', fontSize: 12.5 }}>Ainda sem dados — use "🤖 Resumir com IA" acima.</span>}
                       </div>
@@ -489,6 +509,8 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                   )
                 })()}
               </div>
+
+              <PainelQualificacaoTecnica lic={lic} temAnexo={temAnexo} onResumo={aplicarResumoQualTec} />
 
               {certAlerta && (certAlerta.vencidas.length > 0 || certAlerta.alerta.length > 0) && (
                 <div className="aviso-box" style={{ background: '#FEF2F2', borderColor: '#FECACA', color: '#991B1B', marginTop: 10 }}>

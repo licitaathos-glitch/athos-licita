@@ -10,8 +10,10 @@ import { analisarLinkDrive } from '@/lib/drive'
 // gravam colunas que existem no cabeçalho — sem isso, um campo novo (como o
 // link do arquivo no Drive) é descartado em silêncio e o documento fica sem
 // anexo sem ninguém perceber.
+// titulo: nome próprio do documento, para tipos que aceitam vários (ex.: dois
+// registros em conselho, ou "Outro documento técnico")
 const COLS_DOC = ['id', 'empresa_id', 'tipo_slug', 'validade', 'observacao',
-  'drive_file_id', 'drive_file_url', 'created_at']
+  'drive_file_id', 'drive_file_url', 'created_at', 'titulo']
 
 async function idsPermitidos(usuario) {
   await garantirAba('Documentos', COLS_DOC)
@@ -57,6 +59,7 @@ export async function GET(req) {
           dias: dd,
           status: comVal ? statusPorDias(dd) : 'nd',
           observacao: d.observacao || '',
+          titulo: d.titulo || '',
           link: d.drive_file_url || '',
           // O id gravado é mais confiável que o link, que já foi colado em vários formatos
           drive_file_id: d.drive_file_id || '',
@@ -98,6 +101,7 @@ export async function POST(req) {
     const campos = {
       validade: validadeBR,
       observacao: b.observacao || '',
+      titulo: b.titulo || '',
       drive_file_id: b.drive_file_id || '',
       drive_file_url: b.drive_file_url || '',
     }

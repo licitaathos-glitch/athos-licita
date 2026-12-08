@@ -53,6 +53,79 @@ export default function CertidoesPage() {
   function docDoTipo(slug) {
     return daEmpresa.find(c => c.tipo_slug === slug)
   }
+  // Tipos que aceitam vários documentos (categoria com multiplos)
+  function docsDoTipo(slug) {
+    return daEmpresa.filter(c => c.tipo_slug === slug)
+  }
+
+  function linhaDoc(cat, tipo, doc, i) {
+    const status = doc ? doc.status : 'nd'
+    return (
+            <div className="doc-row" key={tipo.slug + '-' + (doc?.id || i)}>
+              <span className="doc-ind" style={{ background: CORES[status] }} />
+              <div style={{ flex: 1, minWidth: 140 }}>
+                <div style={{ fontWeight: 600, color: '#145653', fontSize: 13 }}>{doc?.titulo || tipo.nome}</div>
+                {doc?.titulo && <div className="doc-obs">{tipo.nome}</div>}
+                {doc?.observacao && <div className="doc-obs">{doc.observacao}</div>}
+                {!empresaSel && doc && <div className="doc-obs">{doc.empresa_nome}</div>}
+                {(doc?.link || doc?.drive_file_id) ? (
+                  <div>
+                    <button className="drive-lnk" style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+                      title="Ver, baixar ou imprimir a certidão"
+                      onClick={ev => { ev.stopPropagation(); setVerArquivo({ url: doc.link, driveId: doc.drive_file_id, nome: doc.titulo || tipo.nome }) }}>
+                      📄 ver / baixar
+                    </button>
+                    {/* Link guardado que não é de arquivo do Drive: o botão acima só
+                        vai explicar o problema. Aqui já se avisa e se diz a saída. */}
+                    {doc.link_tipo && doc.link_tipo !== 'arquivo' && (
+                      <div style={{ fontSize: 11, color: '#B45309' }}>
+                        ⚠️ o link guardado {doc.link_tipo === 'pasta' ? 'é de uma pasta' : doc.link_tipo === 'externo' ? 'não é do Google Drive' : 'não é válido'} —
+                        use "Atualizar" e anexe o PDF
+                      </div>
+                    )}
+                  </div>
+                ) : doc && (
+                  // Sem isso o documento simplesmente não mostrava nada e dava
+                  // a impressão de que o arquivo existia e a tela é que falhava
+                  <div style={{ fontSize: 11, color: '#B45309' }}>
+                    sem arquivo guardado — use "Atualizar" e anexe o PDF
+                  </div>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                {cat.temValidade ? (
+                  doc?.validade
+                    ? <>
+                        <span style={{ fontSize: 12, color: '#64748B' }}>{doc.validade}</span>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: CORES[status] }}>{rotuloPrazo(doc)}</span>
+                      </>
+                    : <span style={{ fontSize: 12, color: '#94A3B8' }}>Não informado</span>
+                ) : (
+                  <span style={{ fontSize: 12, color: doc ? '#166534' : '#94A3B8' }}>{doc ? 'Incluído' : 'Não incluído'}</span>
+                )}
+              </div>
+              {!somenteConsulta && empresaSel && (
+                <div className="doc-acts">
+                  <button className="iBtn iBtn-up" onClick={() => setModal({ tipo, cat, doc, empresa_id: empresaSel, empresaNome })}>
+                    ⬆ {doc ? 'Atualizar' : 'Enviar'}
+                  </button>
+                  {doc && (
+                    <button className="iBtn iBtn-del" onClick={async () => {
+                      if (!confirm('Excluir ' + (doc.titulo || tipo.nome) + '?')) return
+                      const r = await fetch('/api/certidoes', {
+                        method: 'DELETE',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id: doc.id }),
+                      }).then(x => x.json())
+                      if (r.sucesso) carregar()
+                      else alert(r.erro || 'Erro ao excluir.')
+                    }}>🗑</button>
+                  )}
+                </div>
+              )}
+            </div>
+    )
+  }
 
   async function baixarTodos() {
     if (!empresaSel) return
@@ -114,6 +187,7 @@ export default function CertidoesPage() {
       {CATEGORIAS.map(cat => {
         const vencidas = daEmpresa.filter(d => cat.tipos.some(t => t.slug === d.tipo_slug) && d.status === 'bad').length
         const preenchidos = cat.tipos.filter(t => docDoTipo(t.slug)).length
+        const totalDocs = daEmpresa.filter(d => cat.tipos.some(t => t.slug === d.tipo_slug)).length
         const aberta = !recolhidas[cat.slug]
         return (
       <div className="cat-bloco" key={cat.slug}>
@@ -124,76 +198,33 @@ export default function CertidoesPage() {
           {!cat.temValidade && <span style={{ fontWeight: 400, color: '#94A3B8', fontSize: 11 }}>sem validade</span>}
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
             {vencidas > 0 && <span className="pill" style={{ background: '#FEE2E2', color: '#991B1B' }}>{vencidas} vencida(s)</span>}
-            <span style={{ fontSize: 11, fontWeight: 400, color: '#94A3B8' }}>{preenchidos}/{cat.tipos.length}</span>
+            <span style={{ fontSize: 11, fontWeight: 400, color: '#94A3B8' }}>
+              {cat.multiplos ? `${totalDocs} documento(s)` : `${preenchidos}/${cat.tipos.length}`}
+            </span>
           </span>
         </div>
-        {aberta && cat.tipos.map(tipo => {
-          const doc = docDoTipo(tipo.slug)
-          const status = doc ? doc.status : 'nd'
-          return (
-            <div className="doc-row" key={tipo.slug}>
-              <span className="doc-ind" style={{ background: CORES[status] }} />
-              <div style={{ flex: 1, minWidth: 140 }}>
-                <div style={{ fontWeight: 600, color: '#145653', fontSize: 13 }}>{tipo.nome}</div>
-                {doc?.observacao && <div className="doc-obs">{doc.observacao}</div>}
-                {!empresaSel && doc && <div className="doc-obs">{doc.empresa_nome}</div>}
-                {(doc?.link || doc?.drive_file_id) ? (
-                  <div>
-                    <button className="drive-lnk" style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
-                      title="Ver, baixar ou imprimir a certidão"
-                      onClick={ev => { ev.stopPropagation(); setVerArquivo({ url: doc.link, driveId: doc.drive_file_id, nome: tipo.nome }) }}>
-                      📄 ver / baixar
-                    </button>
-                    {/* Link guardado que não é de arquivo do Drive: o botão acima só
-                        vai explicar o problema. Aqui já se avisa e se diz a saída. */}
-                    {doc.link_tipo && doc.link_tipo !== 'arquivo' && (
-                      <div style={{ fontSize: 11, color: '#B45309' }}>
-                        ⚠️ o link guardado {doc.link_tipo === 'pasta' ? 'é de uma pasta' : doc.link_tipo === 'externo' ? 'não é do Google Drive' : 'não é válido'} —
-                        use "Atualizar" e anexe o PDF
-                      </div>
-                    )}
-                  </div>
-                ) : doc && (
-                  // Sem isso o documento simplesmente não mostrava nada e dava
-                  // a impressão de que o arquivo existia e a tela é que falhava
-                  <div style={{ fontSize: 11, color: '#B45309' }}>
-                    sem arquivo guardado — use "Atualizar" e anexe o PDF
-                  </div>
-                )}
+        {aberta && cat.acervo && (
+          <div className="aviso-box" style={{ margin: '8px 12px' }}>
+            🏅 Os atestados agora têm cadastro próprio no <a href="/dashboard/acervo" style={{ fontWeight: 700 }}>Acervo Técnico</a>,
+            com contratante, período e serviços com quantitativos — é de lá que a análise do edital compara se atende.
+            Os que já estão aqui continuam valendo; use “Importar do que já está cadastrado” no Acervo para levá-los.
+          </div>
+        )}
+        {aberta && cat.tipos.flatMap(tipo => {
+          // Categoria com vários documentos por tipo: uma linha por documento
+          // (ou a linha vazia, se ainda não houver nenhum) e o botão de incluir outro
+          const lista = cat.multiplos ? docsDoTipo(tipo.slug) : [docDoTipo(tipo.slug)]
+          const linhas = (lista.length ? lista : [undefined]).map((doc, i) => linhaDoc(cat, tipo, doc, i))
+          if (cat.multiplos && lista.length && !somenteConsulta && empresaSel) {
+            linhas.push(
+              <div key={tipo.slug + '-mais'} style={{ padding: '2px 16px 8px 36px' }}>
+                <button className="iBtn" onClick={() => setModal({ tipo, cat, doc: null, empresa_id: empresaSel, empresaNome })}>
+                  + outro documento: {tipo.nome.split(' (')[0]}
+                </button>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                {cat.temValidade ? (
-                  doc?.validade
-                    ? <>
-                        <span style={{ fontSize: 12, color: '#64748B' }}>{doc.validade}</span>
-                        <span style={{ fontSize: 12, fontWeight: 700, color: CORES[status] }}>{rotuloPrazo(doc)}</span>
-                      </>
-                    : <span style={{ fontSize: 12, color: '#94A3B8' }}>Não informado</span>
-                ) : (
-                  <span style={{ fontSize: 12, color: doc ? '#166534' : '#94A3B8' }}>{doc ? 'Incluído' : 'Não incluído'}</span>
-                )}
-              </div>
-              {!somenteConsulta && empresaSel && (
-                <div className="doc-acts">
-                  <button className="iBtn iBtn-up" onClick={() => setModal({ tipo, cat, doc, empresa_id: empresaSel, empresaNome })}>
-                    ⬆ {doc ? 'Atualizar' : 'Enviar'}
-                  </button>
-                  {doc && (
-                    <button className="iBtn iBtn-del" onClick={async () => {
-                      if (!confirm('Excluir ' + tipo.nome + '?')) return
-                      const r = await fetch('/api/certidoes', {
-                        method: 'DELETE',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ id: doc.id }),
-                      }).then(x => x.json())
-                      if (r.sucesso) carregar()
-                      else alert(r.erro || 'Erro ao excluir.')
-                    }}>🗑</button>
-                  )}
-                </div>
-              )}
-            </div>
-          )
+            )
+          }
+          return linhas
         })}
       </div>
         )
@@ -217,6 +248,10 @@ export default function CertidoesPage() {
 function ModalUpload({ tipo, cat, doc, empresa_id, empresaNome, onFechar, onSalvo }) {
   const [validade, setValidade] = useState(doc?.validade_iso || '')
   const [observacao, setObservacao] = useState(doc?.observacao || '')
+  // Nome próprio do documento — obrigatório em "Outro documento técnico" e útil
+  // em qualquer tipo que aceite vários (ex.: CREA-RJ e CREA-SP)
+  const [titulo, setTitulo] = useState(doc?.titulo || '')
+  const pedeTitulo = !!cat.multiplos
   const [driveId, setDriveId] = useState(doc?.drive_file_id || '')
   const [driveUrl, setDriveUrl] = useState(doc?.link || '')
   const [arquivo, setArquivo] = useState(doc?.link ? 'arquivo já anexado' : '')
@@ -262,6 +297,7 @@ function ModalUpload({ tipo, cat, doc, empresa_id, empresaNome, onFechar, onSalv
   }
 
   async function salvar() {
+    if (tipo.slug === 'tec_outro' && !titulo.trim()) { setErro('Dê um nome ao documento (ex.: "Licença de operação INEA").'); return }
     setErro(''); setSalvando(true)
     try {
       const r = await fetch('/api/certidoes', {
@@ -273,6 +309,7 @@ function ModalUpload({ tipo, cat, doc, empresa_id, empresaNome, onFechar, onSalv
           tipo_slug: tipo.slug,
           validade: cat.temValidade ? validade : '',
           observacao,
+          titulo,
           drive_file_id: driveId,
           drive_file_url: driveUrl,
         }),
@@ -291,7 +328,7 @@ function ModalUpload({ tipo, cat, doc, empresa_id, empresaNome, onFechar, onSalv
         <div className="modal-hdr">
           <div>
             <div className="modal-hdr-sub">DOCUMENTO</div>
-            <div className="modal-hdr-title">{tipo.nome}</div>
+            <div className="modal-hdr-title">{doc ? (doc.titulo || tipo.nome) : (cat.multiplos ? 'Novo: ' + tipo.nome : tipo.nome)}</div>
           </div>
           <button className="modal-x" onClick={onFechar}>×</button>
         </div>
@@ -316,6 +353,13 @@ function ModalUpload({ tipo, cat, doc, empresa_id, empresaNome, onFechar, onSalv
             </div>
           )}
 
+          {pedeTitulo && (
+            <div className="form-sub">
+              <label>NOME DO DOCUMENTO{tipo.slug === 'tec_outro' ? ' *' : ' (OPCIONAL)'}</label>
+              <input value={titulo} onChange={e => setTitulo(e.target.value)}
+                placeholder={tipo.slug === 'tec_outro' ? 'Ex.: Licença de operação INEA, Registro no CRQ...' : 'Ex.: CREA-RJ, CREA-SP, Eng. Fulano...'} />
+            </div>
+          )}
           {cat.temValidade && (
             <div className="form-sub">
               <label>DATA DE VALIDADE</label>

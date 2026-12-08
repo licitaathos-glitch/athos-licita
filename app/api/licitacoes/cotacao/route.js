@@ -257,7 +257,7 @@ function montarResumoPdfHtml({ empresa, numeroEdital, objeto, itens, srp, dataSe
   const temLeitura = !!(resumo.analiseGeral || itensResumo.length)
   const blocoLeitura = temLeitura
     ? (resumo.analiseGeral ? par(resumo.analiseGeral) : '') + itensResumo.map(it =>
-        `<p style="font-size:11px;line-height:1.45;margin:0 0 7px"><strong style="color:#145653;text-transform:uppercase">${esc(it.label)}</strong><br>${esc(it.resposta)}${it.detalhe ? ' — ' + esc(it.detalhe) : ''}</p>`).join('')
+        `<p style="font-size:11px;line-height:1.45;margin:0 0 7px"><strong style="color:#145653;text-transform:uppercase">${esc(it.label)}</strong><br>${esc(it.resposta)}${it.detalhe ? ' — ' + esc(it.detalhe).replace(/\n/g, '<br>') : ''}</p>`).join('')
     : `<p style="font-size:11.5px;line-height:1.5;margin:0 0 8px;color:#92400E;background:#FEF3C7;padding:8px 10px">O resumo de qualificação, prazos e condições ainda não foi elaborado para esta licitação. Consulte o edital completo (links em "Anexos") para essas exigências.</p>`
 
   const anexos = (Array.isArray(resumo.anexos) ? resumo.anexos : []).filter(a => a && a.url)
@@ -333,7 +333,7 @@ function montarEmailPedido({ empresa, numeroEdital, objeto, itens, mensagem, lin
     ${resumo.analiseGeral ? p(resumo.analiseGeral, 'font-weight:600') : ''}
     ${itensResumo.map(it => `<p style="font-size:12.5px;color:#2E2D2F;line-height:1.5;margin:0 0 10px">
       <strong style="text-transform:uppercase;display:block;color:#145653">${esc(it.label)}</strong>
-      ${esc(it.resposta)}${it.detalhe ? ' — ' + esc(it.detalhe) : ''}
+      ${esc(it.resposta)}${it.detalhe ? ' — ' + esc(it.detalhe).replace(/\n/g, '<br>') : ''}
     </p>`).join('')}` : ''
 
   // ── Anexos ────────────────────────────────────────────────────────────
