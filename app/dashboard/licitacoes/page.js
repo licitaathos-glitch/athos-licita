@@ -1,5 +1,6 @@
 'use client'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
 import { anexarArquivoPNCP } from '@/lib/anexoPncpClient'
 import { useSearchParams } from 'next/navigation'
 import { useApp } from '@/lib/AppContext'
@@ -480,9 +481,26 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         marcar(i, { status: 'enviando' })
         try {
           const up = await anexarArquivoPNCP({ url: a.url, nomeArquivo: nome, empresaNome })
+          if (up.sucesso && ehCompactado(up.nome || nome)) {
+            // Edital publicado em .rar/.zip: abre e anexa os arquivos de dentro
+            // no lugar do compactado — a IA só lê PDF
+            marcar(i, { status: 'enviando', erro: 'abrindo o compactado…' })
+            const dz = await descompactarAnexo({ driveFileId: up.id, nome: up.nome || nome, empresaNome })
+            if (dz.sucesso && dz.arquivos?.length) {
+              certos++
+              marcar(i, { status: 'ok', erro: `aberto: ${dz.arquivos.map(x => x.nome).join(', ')}` })
+              setAnexos(l => {
+                const todos = [...l, ...dz.arquivos.filter(x => !l.some(y => y.nome === x.nome))]
+                if (!l.length) { set('anexoDriveId', dz.arquivos[0].id || ''); set('anexoDriveUrl', dz.arquivos[0].url || '') }
+                return todos
+              })
+              continue
+            }
+            marcar(i, { status: 'ok', erro: 'anexado compactado — não consegui abrir: ' + (dz.erro || 'erro desconhecido') })
+          }
           if (up.sucesso) {
             certos++
-            marcar(i, { status: 'ok' })
+            if (!ehCompactado(up.nome || nome)) marcar(i, { status: 'ok' })
             setAnexos(l => {
               const novo = { nome: up.nome || nome, url: up.url, id: up.id }
               const iAntigo = nomeAntigo ? l.findIndex(x => x.nome === nomeAntigo || x.nome === nomeAntigo + '.pdf') : -1
@@ -531,6 +549,21 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         setErro('Falha em ' + file.name + ': ' + ex.message)
       }
     }
+    // .rar/.zip: abre e troca pelos arquivos de dentro
+    const avisosZip = []
+    for (let k = 0; k < enviados.length; k++) {
+      const a = enviados[k]
+      if (!ehCompactado(a.nome) || !a.id) continue
+      setOk(`📦 Abrindo ${a.nome}…`)
+      const dz = await descompactarAnexo({ driveFileId: a.id, nome: a.nome, empresaNome })
+      if (dz.sucesso && dz.arquivos?.length) {
+        enviados.splice(k, 1, ...dz.arquivos); k += dz.arquivos.length - 1
+        avisosZip.push(textoResultado(dz))
+      } else {
+        avisosZip.push(`⚠️ ${a.nome} ficou anexado compactado — não consegui abrir: ${dz.erro || 'erro desconhecido'}`)
+      }
+    }
+    setOk(avisosZip.join(' '))
     if (enviados.length) {
       setAnexos(l => {
         const todos = [...l, ...enviados]
@@ -746,7 +779,7 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
               </div>
             ))}
             <label className={'uz' + (enviandoAnexo ? ' uploading' : anexos.length ? ' success' : '')} style={{ padding: 16 }}>
-              <input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,image/*" multiple onChange={onAnexo} disabled={enviandoAnexo} style={{ display: 'none' }} />
+              <input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.rar,image/*" multiple onChange={onAnexo} disabled={enviandoAnexo} style={{ display: 'none' }} />
               {enviandoAnexo
                 ? 'Enviando ao Drive...'
                 : anexos.length

@@ -9,6 +9,7 @@ import PainelDocumentos from '@/components/PainelDocumentos'
 import PainelQualificacaoTecnica from '@/components/PainelQualificacaoTecnica'
 import Toggle from '@/components/Toggle'
 import { enviarAoGAS } from '@/lib/gasClient'
+import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
 import { precoProposta, precoLance } from '@/lib/preco'
 
 const moeda = n => (Number(n) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -244,21 +245,43 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
   }
 
   const [anexoLocal, setAnexoLocal] = useState({ id: lic.anexoDriveId || '', url: lic.anexoDriveUrl || '', nome: '' })
+  // Lista de anexos exibida — muda quando um .rar/.zip é aberto aqui
+  const [anexosLista, setAnexosLista] = useState(() =>
+    lic.anexos?.length ? lic.anexos : (lic.anexoDriveUrl ? [{ nome: 'Edital', url: lic.anexoDriveUrl, id: lic.anexoDriveId || '' }] : []))
   const temAnexo = !!(anexoLocal.id)
   // A busca/anexo dos documentos do PNCP vive na tela de Incluir/Editar
   // licitação. Esta fase só lê o edital já anexado.
 
   async function resumirComIA() {
     if (!temAnexo) { setAvisoIA('Anexe o PDF do edital em "Editar" antes de usar a IA.'); return }
-    if (/\.zip$/i.test(anexoLocal.nome || '')) {
-      setAvisoIA('O anexo atual é um .zip — a IA só lê PDF/imagem diretamente. Extraia o PDF do edital de dentro do zip e anexe ele (em "Editar").')
-      return
-    }
     setAvisoIA(''); setAnalisandoIA(true)
+    // Edital anexado em .rar/.zip: abre sozinho, troca pelos arquivos de
+    // dentro (já gravado na licitação) e segue para a leitura da IA
+    let avisoZip = ''
+    if (anexosLista.some(a => ehCompactado(a.nome))) {
+      setAvisoIA('📦 Abrindo o arquivo compactado e anexando os PDFs de dentro… (até 1 min)')
+      const dz = await descompactarAnexo({ licitacaoId: lic.id, empresaNome: lic.empresaNome || lic.empresa_nome })
+      if (!dz.sucesso || !dz.trocados) {
+        setAvisoIA('⚠️ Não consegui abrir o compactado: ' + (dz.erro || (dz.falhas || []).join(' · ') || 'erro desconhecido') + '. Extraia o PDF do edital no computador e anexe em "Editar".')
+        setAnalisandoIA(false); return
+      }
+      if (dz.anexos) setAnexosLista(dz.anexos)
+      if (dz.anexoDriveId) {
+        const princ = (dz.anexos || []).find(x => x.id === dz.anexoDriveId)
+        setAnexoLocal({ id: dz.anexoDriveId, url: dz.anexoDriveUrl || '', nome: princ?.nome || '' })
+      }
+      avisoZip = textoResultado(dz) + ' '
+      if (onAtualizado) onAtualizado()
+      if (!(dz.arquivos || []).some(a => /\.pdf$/i.test(a.nome || ''))) {
+        setAvisoIA(avisoZip + '⚠️ Mas não havia nenhum PDF dentro — a IA só lê PDF.')
+        setAnalisandoIA(false); return
+      }
+      setAvisoIA(avisoZip + '🤖 Lendo o edital…')
+    }
     try {
       const r = await enviarAoGAS({ action: 'analisarChecklistGemini', licitacaoId: lic.id, empresaId: lic.empresa_id })
       if (!r || !r.sucesso) {
-        setAvisoIA((r && r.erro) || 'Não foi possível ler o edital agora. Tente novamente em instantes.')
+        setAvisoIA(avisoZip + ((r && r.erro) || 'Não foi possível ler o edital agora. Tente novamente em instantes.'))
       } else {
         const g = r.checklist || {}
         const novoChkDados = { ...chkDados }
@@ -272,7 +295,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
         // documentos lidos), diz quais foram lidos — antes isso era silencioso
         // e o resumo parecia ser do edital inteiro. A mensagem de salvamento
         // abaixo se soma a esta, em vez de apagá-la.
-        const lidos = r.aviso ? r.aviso + ' ' : ''
+        const lidos = avisoZip + (r.aviso ? r.aviso + ' ' : '')
 
         // Salva na hora — sem isso, o resumo só existia na tela e sumia do
         // PDF/e-mail/detalhe até alguém lembrar de clicar em "Salvar status".
@@ -440,7 +463,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                   )}
                   <button className="iBtn iBtn-up" onClick={resumirComIA} disabled={analisandoIA || !temAnexo}
                     title={temAnexo ? 'Lê o PDF do edital e monta o resumo' : 'Anexe o edital na edição da licitação primeiro'}>
-                    {analisandoIA ? '🤖 Lendo o edital... (15–40s)' : '🤖 Resumir com IA'}
+                    {analisandoIA ? (anexosLista.some(a => ehCompactado(a.nome)) ? '📦 Abrindo o compactado...' : '🤖 Lendo o edital... (15–40s)') : '🤖 Resumir com IA'}
                   </button>
                 </div>
                 {avisoIA && <p style={{ fontSize: 12, marginTop: 8, marginBottom: 0, color: avisoIA.startsWith('✅') ? '#166534' : '#B45309' }}>{avisoIA}</p>}
@@ -448,7 +471,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                 {/* ── Resumo em texto — análise geral + itens, é o principal conteúdo desta fase ── */}
                 {(() => {
                   const itensResumo = gerarResumoItens(chkDados)
-                  const anexos = (lic.anexos?.length ? lic.anexos : (lic.anexoDriveUrl ? [{ nome: 'Edital', url: lic.anexoDriveUrl }] : []))
+                  const anexos = anexosLista
                   return (
                     <div style={{ marginTop: 10, borderTop: '1px solid #E2E8F0', paddingTop: 10 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

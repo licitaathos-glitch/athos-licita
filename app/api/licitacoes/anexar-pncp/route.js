@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { chamarGAS } from '@/lib/gas'
 import { getUsuarioFromReq, podeEditar, podeAcessarMenu } from '@/lib/auth'
 import { normalizarUrlPNCP } from '@/lib/pncpArquivos'
+import { tipoCompactado } from '@/lib/descompactar'
 
 export const maxDuration = 60
 
@@ -109,7 +110,12 @@ export async function POST(req) {
     const tipo = r.headers.get('content-type') || 'application/pdf'
     // Preserva a extensão sugerida pelo cabeçalho, quando o nome vier sem ela
     let nome = nomeArquivo || 'documento.pdf'
-    if (!/\.[a-z0-9]{2,5}$/i.test(nome)) {
+    // Compactado reconhecido pelo conteúdo (o nome do PNCP às vezes vem sem
+    // extensão, ou com .pdf errado): a tela abre .rar/.zip pela extensão
+    const compactado = tipoCompactado(buffer, nome)
+    if (compactado && !new RegExp('\\.' + compactado + '$', 'i').test(nome)) {
+      nome = nome.replace(/\.pdf$/i, '') + '.' + compactado
+    } else if (!/\.[a-z0-9]{2,5}$/i.test(nome)) {
       if (tipo.includes('pdf')) nome += '.pdf'
       else if (tipo.includes('zip')) nome += '.zip'
       else if (tipo.includes('word')) nome += '.docx'
