@@ -335,6 +335,8 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
   const [itens, setItens] = useState(lic.itens || [])
   const [buscaItemLic, setBuscaItemLic] = useState('')
   const [grupoAtual, setGrupoAtual] = useState('')
+  const [faixaAberta, setFaixaAberta] = useState(false)
+  const [faixaTxt, setFaixaTxt] = useState('')
   const [portais, setPortais] = useState([])
   const [novoPortal, setNovoPortal] = useState('')
   const [buscandoItens, setBuscandoItens] = useState(false)
@@ -380,8 +382,9 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
       }).then(x => x.json())
       if (!r.sucesso) setErro(r.erro || 'Não foi possível importar os itens.')
       else if (r.dados?.itens?.length) {
-        setItens(numerar(r.dados.itens))
-        setOk(r.dados.itens.length + ' itens importados do PNCP.')
+        const { lista, aviso } = gruposAoImportar(r.dados)
+        setItens(lista)
+        setOk(r.dados.itens.length + ' itens importados do PNCP. ' + aviso)
       }
       else setErro('O PNCP não retornou itens para esta licitação. Inclua manualmente.')
     } catch { setErro('Erro de conexão.') }
@@ -409,11 +412,12 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
           dataAbertura: d.dataAberturaISO || o.dataAbertura, dataLimite: d.dataLimiteISO || o.dataLimite,
           srp: d.srp || o.srp, link: d.link || o.link,
         }))
-        if (d.itens?.length) setItens(numerar(d.itens))
+        let avisoGrupos = ''
+        if (d.itens?.length) { const g = gruposAoImportar(d); setItens(g.lista); avisoGrupos = g.aviso }
         if (!d.itens?.length && d.diagItens?.length) {
           setErro('Dados carregados, mas o PNCP não devolveu itens. [' + d.diagItens.slice(0, 2).join(' · ') + ']')
         }
-        setOk('Dados extraídos do PNCP — confira antes de salvar. Buscando os arquivos do edital...')
+        setOk('Dados extraídos do PNCP — confira antes de salvar. ' + avisoGrupos + ' Buscando os arquivos do edital...')
         buscarEAnexarPNCP(alvo)
       }
     } catch (e) { setErro('Erro de conexão: ' + (e && e.message ? e.message : 'desconhecido')) }
@@ -634,6 +638,80 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
     return m ? m[1].toUpperCase() : ''
   }
 
+  // Texto curto com a contagem por grupo: "Grupo 1: 25 itens · Grupo 2: 28 itens"
+  const resumoGrupos = lista => {
+    const cont = {}
+    lista.forEach(it => { const g = String(it.grupo || '').trim(); cont[g] = (cont[g] || 0) + 1 })
+    const nomes = Object.keys(cont).filter(Boolean)
+      .sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0) || a.localeCompare(b))
+    const partes = nomes.map(g => `Grupo ${g}: ${cont[g]} ${cont[g] === 1 ? 'item' : 'itens'}`)
+    if (nomes.length && cont['']) partes.push(`sem grupo: ${cont['']}`)
+    return partes.join(' · ')
+  }
+
+  // Ao importar: o PNCP não informa o grupo (nem a API de Dados Abertos do
+  // Compras.gov.br — lá numeroGrupo vem 0 mesmo em pregão por grupo). Então
+  // usa o que estiver escrito na descrição ("Lote 2", "Grupo II"); se não
+  // houver, avisa e abre o campo de faixas.
+  const gruposAoImportar = d => {
+    let lista = numerar(d.itens)
+    let aviso = ''
+    if (!lista.some(it => String(it.grupo || '').trim())) {
+      const pelaDescricao = lista.map(it => ({ ...it, grupo: loteNaDescricao(it.descricao) }))
+      if (pelaDescricao.some(it => it.grupo)) { lista = pelaDescricao; aviso = `Grupos lidos da descrição dos itens — ${resumoGrupos(lista)}. Confira.` }
+      else aviso = 'O PNCP não informa os grupos: se a licitação for por grupo, informe em "Grupos por faixa" (ex.: 25, 28).'
+    }
+    return { lista, aviso }
+  }
+
+  // "1-25; 26-53" ou "1 a 25, 26 a 53" (faixas pelo nº do item), opcionalmente
+  // com nome: "A: 1-10; B: 11-20". Ou só as quantidades, na ordem: "25, 28".
+  const aplicarFaixa = txt => {
+    const partes = String(txt || '').split(/[;,\n]+/).map(x => x.trim()).filter(Boolean)
+    if (!partes.length) return { erro: 'Informe as faixas, ex.: 1-25; 26-53 — ou as quantidades: 25, 28.' }
+    const faixas = []
+    let porQuantidade = true
+    for (let k = 0; k < partes.length; k++) {
+      const m = partes[k].match(/^(?:(?:grupo|lote|g)?\s*([\w.]+)\s*[:=]\s*)?(\d+)\s*(?:-|a|até|ate|–)\s*(\d+)$/i)
+      if (m) { porQuantidade = false; faixas.push({ nome: m[1] || String(k + 1), de: +m[2], ate: +m[3] }); continue }
+      if (/^\d+$/.test(partes[k])) { faixas.push({ nome: String(k + 1), qtd: +partes[k] }); continue }
+      return { erro: `Não entendi "${partes[k]}". Use 1-25; 26-53 ou 25, 28.` }
+    }
+    if (!porQuantidade && faixas.some(f => f.qtd != null)) return { erro: 'Use só faixas (1-25; 26-53) ou só quantidades (25, 28), sem misturar.' }
+    const ordenados = numerar(itens)
+    let novos
+    if (porQuantidade) {
+      const total = faixas.reduce((a, f) => a + f.qtd, 0)
+      let i = 0
+      novos = ordenados.map(it => it)
+      faixas.forEach(f => { for (let n = 0; n < f.qtd && i < novos.length; n++, i++) novos[i] = { ...novos[i], grupo: f.nome } })
+      const aviso = total !== ordenados.length ? ` Atenção: as quantidades somam ${total} e a licitação tem ${ordenados.length} itens.` : ''
+      return { itens: novos, aviso }
+    }
+    novos = ordenados.map(it => {
+      const n = parseInt(it.numero, 10)
+      const f = faixas.find(x => n >= Math.min(x.de, x.ate) && n <= Math.max(x.de, x.ate))
+      return f ? { ...it, grupo: f.nome } : it
+    })
+    const fora = novos.filter(it => !faixas.some(x => { const n = parseInt(it.numero, 10); return n >= Math.min(x.de, x.ate) && n <= Math.max(x.de, x.ate) })).length
+    return { itens: novos, aviso: fora ? ` ${fora} item(ns) ficaram fora das faixas.` : '' }
+  }
+
+  // Botão "Detectar grupos": procura "Lote 2" / "Grupo II" na descrição;
+  // se não achar, abre o campo de faixas
+  function detectarGrupos() {
+    if (!itens.length) { setErro('Importe ou inclua os itens primeiro.'); return }
+    setErro('')
+    const pelaDescricao = itens.map(it => { const g = loteNaDescricao(it.descricao); return g ? { ...it, grupo: g } : it })
+    if (pelaDescricao.some((it, i) => it.grupo !== itens[i].grupo)) {
+      setItens(pelaDescricao)
+      setOk(`Grupos lidos da descrição dos itens — ${resumoGrupos(pelaDescricao)}. Confira.`)
+      return
+    }
+    setFaixaAberta(true)
+    setOk('A descrição dos itens não diz o grupo. Informe abaixo como o portal agrupa — ex.: 25, 28 (Grupo 1 com 25 itens, Grupo 2 com 28).')
+  }
+
   const numerar = lista => lista
     .map((it, i) => ({ ...it, numero: String(it.numero ?? '').trim() || String(i + 1) }))
     .sort((a, b) => (parseInt(a.numero) || 0) - (parseInt(b.numero) || 0))
@@ -807,17 +885,14 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
                     aplicar a {itens.filter(it => !buscaItemLic || String(it.descricao || '').toLowerCase().includes(buscaItemLic.toLowerCase())).length} item(ns)
                   </button>
                 )}
-                <button className="iBtn" title="Procura 'Lote 3' / 'Grupo II' na descrição de cada item e preenche o grupo"
-                  onClick={() => {
-                    let achou = 0
-                    setItens(a => a.map(it => {
-                      const g = loteNaDescricao(it.descricao)
-                      if (!g || it.grupo) return it
-                      achou++
-                      return { ...it, grupo: g }
-                    }))
-                    setOk(achou ? `Grupo preenchido em ${achou} item(ns) pela descrição.` : 'Nenhum item traz "lote" ou "grupo" na descrição.')
-                  }}>🔎 Detectar lote</button>
+                <button className="iBtn" onClick={detectarGrupos} disabled={!itens.length}
+                  title="Procura 'Lote 2' / 'Grupo II' na descrição dos itens; se não achar, abre as faixas">
+                  🔎 Detectar grupos
+                </button>
+                <button className="iBtn" onClick={() => setFaixaAberta(v => !v)} disabled={!itens.length}
+                  title="Define o grupo por faixa de itens (1-25; 26-53) ou por quantidade (25, 28)">
+                  ▦ Grupos por faixa
+                </button>
                 <button className="iBtn" onClick={importarItens} disabled={buscandoItens}>
                   {buscandoItens ? 'Importando...' : '⬇ Importar do PNCP'}
                 </button>
@@ -827,6 +902,28 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
                 }])}>+ Item</button>
               </div>
             </div>
+            {faixaAberta && itens.length > 0 && (
+              <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 10px', marginBottom: 8, fontSize: 12 }}>
+                <div style={{ color: '#475569', marginBottom: 6 }}>
+                  Copie do portal como os itens estão agrupados. Por faixa do nº do item: <strong>1-25; 26-53</strong> — ou só as quantidades, na ordem: <strong>25, 28</strong>.
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input value={faixaTxt} onChange={e => setFaixaTxt(e.target.value)} placeholder="1-25; 26-53   ou   25, 28"
+                    style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
+                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.nextSibling?.click() }} />
+                  <button className="iBtn iBtn-up" onClick={() => {
+                    const r = aplicarFaixa(faixaTxt)
+                    if (r.erro) { setErro(r.erro); return }
+                    setErro(''); setItens(r.itens); setFaixaAberta(false)
+                    setOk(`Grupos aplicados — ${resumoGrupos(r.itens)}.${r.aviso || ''}`)
+                  }}>Aplicar</button>
+                  <button className="iBtn" onClick={() => setFaixaAberta(false)}>Fechar</button>
+                </div>
+              </div>
+            )}
+            {itens.length > 0 && resumoGrupos(itens) && (
+              <div style={{ fontSize: 12, color: '#145653', margin: '0 0 6px' }}>▦ {resumoGrupos(itens)}</div>
+            )}
             {itens.length === 0 && <div style={{ fontSize: 12, color: '#94A3B8', padding: 8, textAlign: 'center', background: '#F8FAFC', borderRadius: 8 }}>Nenhum item. Em licitações por grupo, preencha "Grupo/lote" acima antes de adicionar os itens daquele grupo.</div>}
             {itens.length > 0 && (
               <div className="item-row-lic item-row-lic-hdr">
