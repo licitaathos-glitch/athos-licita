@@ -292,11 +292,30 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
         })
         setChkDados(novoChkDados)
         if (g._riscos) setResumoRiscos(g._riscos)
+
+        // Grupos/lotes lidos no edital/TR: preenche o grupo dos itens que estão
+        // sem grupo — só se a IA cobriu quase todos os itens com 2+ grupos
+        let itensComGrupo = null, avisoGrupos = ''
+        if (Array.isArray(g._grupos) && g._grupos.length >= 2 && itens.length > 1 &&
+            !itens.some(it => String(it.grupo || '').trim())) {
+          const mapa = {}
+          g._grupos.forEach(x => (x.itens || []).forEach(n => { mapa[parseInt(n, 10)] = String(x.grupo) }))
+          const novos = itens.map(it => { const gg = mapa[parseInt(it.numero, 10)]; return gg ? { ...it, grupo: gg } : it })
+          if (novos.filter(it => it.grupo).length >= Math.ceil(itens.length * 0.9)) {
+            itensComGrupo = novos
+            setItens(novos)
+            const cont = {}
+            novos.forEach(it => { if (it.grupo) cont[it.grupo] = (cont[it.grupo] || 0) + 1 })
+            avisoGrupos = '▦ Grupos lidos do edital: ' + Object.keys(cont)
+              .sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0))
+              .map(k => `Grupo ${k}: ${cont[k]} itens`).join(' · ') + '. '
+          }
+        }
         // Quando algum anexo ficou de fora (grande demais, ou além dos dois
         // documentos lidos), diz quais foram lidos — antes isso era silencioso
         // e o resumo parecia ser do edital inteiro. A mensagem de salvamento
         // abaixo se soma a esta, em vez de apagá-la.
-        const lidos = avisoZip + (r.aviso ? r.aviso + ' ' : '')
+        const lidos = avisoZip + (r.aviso ? r.aviso + ' ' : '') + avisoGrupos
 
         // Salva na hora — sem isso, o resumo só existia na tela e sumia do
         // PDF/e-mail/detalhe até alguém lembrar de clicar em "Salvar status".
@@ -310,6 +329,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
             body: JSON.stringify({
               id: lic.id, empresa_id: lic.empresa_id, objeto: lic.objeto,
               checklistJson: JSON.stringify({ ...novoChkDados, _riscos: g._riscos || resumoRiscos }),
+              ...(itensComGrupo ? { itensJson: JSON.stringify(itensComGrupo) } : {}),
             }),
           }).then(x => x.json())
           if (rs && rs.sucesso && !rs.aviso) {
