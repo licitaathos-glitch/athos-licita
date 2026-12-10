@@ -23,6 +23,10 @@ export default function ModalDetalheLicitacao({
   // licitações com dezenas de itens, ver todos de uma vez atrapalha
   const temParticipacaoDefinida = (l.itens || []).some(it => it.participar !== undefined)
   const [somenteParticipando, setSomenteParticipando] = useState(temParticipacaoDefinida)
+  // Grupos/lotes começam recolhidos: o cabeçalho já mostra quantos itens e o
+  // valor total; abre só o que se quer conferir
+  const [gruposAbertos, setGruposAbertos] = useState(() => new Set())
+  const alternarGrupo = g => setGruposAbertos(s => { const n = new Set(s); n.has(g) ? n.delete(g) : n.add(g); return n })
   const [novaTarefa, setNovaTarefa] = useState(false)
   const [verRegistros, setVerRegistros] = useState(false)
   const [abaReg, setAbaReg] = useState('tudo')     // tudo | evento | tarefa
@@ -212,7 +216,10 @@ export default function ModalDetalheLicitacao({
             const temGrupos = itensBase.some(it => it.grupo)
             const grupos = temGrupos
               ? [...new Set(itensBase.map(it => it.grupo || 'Sem grupo'))]
+                  .sort((a, b) => (a === 'Sem grupo') - (b === 'Sem grupo') || (parseInt(a) || 0) - (parseInt(b) || 0) || String(a).localeCompare(String(b)))
               : [null]
+            const brl = v => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+            const todosAbertos = temGrupos && grupos.every(g => gruposAbertos.has(g))
             return (
               <div style={{ marginTop: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
@@ -220,6 +227,11 @@ export default function ModalDetalheLicitacao({
                     {itensBase.length} de {l.itens.length} itens
                   </span>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    {temGrupos && (
+                      <button className="iBtn" onClick={() => setGruposAbertos(todosAbertos ? new Set() : new Set(grupos))}>
+                        {todosAbertos ? '▴ Recolher grupos' : '▾ Expandir grupos'}
+                      </button>
+                    )}
                     {/* Exporta exatamente o que está na tela, respeitando o
                         filtro "somente participando" — valores como número,
                         para o Excel somar sem precisar converter nada. */}
@@ -254,8 +266,36 @@ export default function ModalDetalheLicitacao({
                 )}
               <div style={{ overflowX: 'auto' }}>
                 {grupos.map((g, gi) => (
-                  <div key={gi} style={{ marginBottom: temGrupos ? 14 : 0 }}>
-                    {temGrupos && <div style={{ fontSize: 12, fontWeight: 800, color: '#145653', marginBottom: 6 }}>📦 Grupo: {g}</div>}
+                  <div key={gi} style={{ marginBottom: temGrupos ? 8 : 0 }}>
+                    {temGrupos && (() => {
+                      const its = itensBase.filter(it => (it.grupo || 'Sem grupo') === g)
+                      const total = its.reduce((t, it) => t + (Number(it.quantidade) || 0) * (Number(it.valorUnitarioRef) || 0), 0)
+                      const semValor = its.filter(it => !Number(it.valorUnitarioRef)).length
+                      const lances = its.some(it => it.lanceFinal)
+                        ? its.reduce((t, it) => t + precoLance(it) * (Number(it.quantidade) || 0), 0) : null
+                      const participa = its.every(it => it.participar !== false)
+                      const aberto = gruposAbertos.has(g)
+                      return (
+                        <div onClick={() => alternarGrupo(g)} title={aberto ? 'Recolher' : 'Ver os itens do grupo'}
+                          style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', cursor: 'pointer',
+                            background: '#F1F5F9', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 12px',
+                            marginBottom: aberto ? 6 : 0, opacity: participa ? 1 : .6 }}>
+                          <span style={{ color: '#145653', width: 12 }}>{aberto ? '▾' : '▸'}</span>
+                          <strong style={{ color: '#145653', fontSize: 13 }}>📦 {g === 'Sem grupo' ? 'Sem grupo' : 'Grupo ' + g}</strong>
+                          <span style={{ fontSize: 12, color: '#64748B' }}>
+                            {its.length} {its.length === 1 ? 'item' : 'itens'}{!participa ? ' · não participamos' : ''}
+                          </span>
+                          <span style={{ marginLeft: 'auto', textAlign: 'right', fontSize: 12.5 }}>
+                            <span style={{ color: '#64748B' }}>Total estimado </span>
+                            <strong style={{ color: '#145653' }} title={semValor ? `${semValor} item(ns) sem valor estimado — total incompleto` : ''}>
+                              {brl(total)}{semValor ? ' *' : ''}
+                            </strong>
+                            {lances !== null && <><span style={{ color: '#64748B' }}> · Nossos lances </span><strong style={{ color: '#16A34A' }}>{brl(lances)}</strong></>}
+                          </span>
+                        </div>
+                      )
+                    })()}
+                    {(!temGrupos || gruposAbertos.has(g)) && <>
                     <table className="itens-tbl">
                       <thead><tr><th style={{ width: 46 }}>Nº</th><th>Descrição</th><th>Qtd</th><th>Un</th>
                         <th style={{ textAlign: 'right' }}>Vl. estimado</th>
@@ -291,13 +331,14 @@ export default function ModalDetalheLicitacao({
                         ))}
                       </tbody>
                     </table>
-                    {itensBase.some(it => it.lanceFinal) && (
+                    {itensBase.some(it => it.lanceFinal) && !temGrupos && (
                       <div style={{ textAlign: 'right', fontSize: 12.5, fontWeight: 700, color: '#16A34A', marginTop: 6 }}>
                         Total dos nossos lances: {itensBase.filter(it => !temGrupos || (it.grupo || 'Sem grupo') === g)
                           .reduce((s, it) => s + precoLance(it) * (Number(it.quantidade) || 0), 0)
                           .toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                       </div>
                     )}
+                    </>}
                   </div>
                 ))}
               </div>
