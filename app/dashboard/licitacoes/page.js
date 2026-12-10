@@ -1,6 +1,7 @@
 'use client'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
+import { lerGruposDoTexto, aplicarGruposLidos } from '@/lib/gruposTexto'
 import { anexarArquivoPNCP } from '@/lib/anexoPncpClient'
 import { useSearchParams } from 'next/navigation'
 import { useApp } from '@/lib/AppContext'
@@ -659,14 +660,19 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
     if (!lista.some(it => String(it.grupo || '').trim())) {
       const pelaDescricao = lista.map(it => ({ ...it, grupo: loteNaDescricao(it.descricao) }))
       if (pelaDescricao.some(it => it.grupo)) { lista = pelaDescricao; aviso = `Grupos lidos da descrição dos itens — ${resumoGrupos(lista)}. Confira.` }
-      else aviso = 'O PNCP não informa os grupos: se a licitação for por grupo, informe em "Grupos por faixa" (ex.: 25, 28).'
+      else aviso = 'O PNCP não informa os grupos: se a licitação for por grupo, clique em "▦ Grupos do portal" e cole a página do portal.'
     }
     return { lista, aviso }
   }
 
   // "1-25; 26-53" ou "1 a 25, 26 a 53" (faixas pelo nº do item), opcionalmente
   // com nome: "A: 1-10; B: 11-20". Ou só as quantidades, na ordem: "25, 28".
+  // Também aceita o texto da página do portal colado inteiro (Ctrl+A, Ctrl+C):
+  // "GRUPO 1 | 25 itens", "Lote 2", linhas de item — ver lib/gruposTexto.
   const aplicarFaixa = txt => {
+    if (/\b(grupo|lote)\b/i.test(txt || '') && (/\n/.test(txt) || /\bite(m|ns)\b/i.test(txt))) {
+      return aplicarGruposLidos(numerar(itens), lerGruposDoTexto(txt))
+    }
     const partes = String(txt || '').split(/[;,\n]+/).map(x => x.trim()).filter(Boolean)
     if (!partes.length) return { erro: 'Informe as faixas, ex.: 1-25; 26-53 — ou as quantidades: 25, 28.' }
     const faixas = []
@@ -709,7 +715,7 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
       return
     }
     setFaixaAberta(true)
-    setOk('A descrição dos itens não diz o grupo. Informe abaixo como o portal agrupa — ex.: 25, 28 (Grupo 1 com 25 itens, Grupo 2 com 28).')
+    setOk('A descrição dos itens não diz o grupo. Cole abaixo a página do portal (Ctrl+A, Ctrl+C) ou informe as faixas.')
   }
 
   const numerar = lista => lista
@@ -891,7 +897,7 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
                 </button>
                 <button className="iBtn" onClick={() => setFaixaAberta(v => !v)} disabled={!itens.length}
                   title="Define o grupo por faixa de itens (1-25; 26-53) ou por quantidade (25, 28)">
-                  ▦ Grupos por faixa
+                  ▦ Grupos do portal
                 </button>
                 <button className="iBtn" onClick={importarItens} disabled={buscandoItens}>
                   {buscandoItens ? 'Importando...' : '⬇ Importar do PNCP'}
@@ -904,17 +910,31 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
             </div>
             {faixaAberta && itens.length > 0 && (
               <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 10px', marginBottom: 8, fontSize: 12 }}>
-                <div style={{ color: '#475569', marginBottom: 6 }}>
-                  Copie do portal como os itens estão agrupados. Por faixa do nº do item: <strong>1-25; 26-53</strong> — ou só as quantidades, na ordem: <strong>25, 28</strong>.
+                <div style={{ color: '#475569', marginBottom: 6, lineHeight: 1.5 }}>
+                  <strong>Jeito mais rápido:</strong> abra a licitação no portal
+                  {f.link && /^https?:/i.test(f.link) && <> (<a href={f.link} target="_blank" rel="noreferrer">abrir</a>)</>},
+                  aperte <strong>Ctrl+A</strong> e <strong>Ctrl+C</strong> e cole aqui — a plataforma lê “GRUPO 1 | 25 itens” sozinha.
+                  Ou digite as faixas pelo nº do item (<strong>1-25; 26-53</strong>) ou só as quantidades, na ordem (<strong>25, 28</strong>).
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input value={faixaTxt} onChange={e => setFaixaTxt(e.target.value)} placeholder="1-25; 26-53   ou   25, 28"
-                    style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
-                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.nextSibling?.click() }} />
+                <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+                  <textarea value={faixaTxt} onChange={e => setFaixaTxt(e.target.value)} rows={2}
+                    placeholder="Cole aqui a página do portal   ·   ou 1-25; 26-53   ·   ou 25, 28"
+                    style={{ flex: 1, padding: '6px 10px', fontSize: 12, resize: 'vertical' }}
+                    onPaste={e => {
+                      // Colou a página inteira: aplica na hora, sem precisar clicar
+                      const txt = e.clipboardData?.getData('text') || ''
+                      const lidos = lerGruposDoTexto(txt)
+                      if (!lidos.length) return
+                      e.preventDefault()
+                      const r = aplicarGruposLidos(numerar(itens), lidos)
+                      if (r.erro) { setErro(r.erro); return }
+                      setErro(''); setItens(r.itens); setFaixaAberta(false); setFaixaTxt('')
+                      setOk(`Grupos lidos da página do portal — ${resumoGrupos(r.itens)}.${r.aviso || ''}`)
+                    }} />
                   <button className="iBtn iBtn-up" onClick={() => {
                     const r = aplicarFaixa(faixaTxt)
                     if (r.erro) { setErro(r.erro); return }
-                    setErro(''); setItens(r.itens); setFaixaAberta(false)
+                    setErro(''); setItens(r.itens); setFaixaAberta(false); setFaixaTxt('')
                     setOk(`Grupos aplicados — ${resumoGrupos(r.itens)}.${r.aviso || ''}`)
                   }}>Aplicar</button>
                   <button className="iBtn" onClick={() => setFaixaAberta(false)}>Fechar</button>
