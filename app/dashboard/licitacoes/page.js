@@ -352,6 +352,8 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
   // O laço que anexa os documentos do PNCP é assíncrono e precisa enxergar a
   // lista ATUAL, não a do render em que ele começou
   anexosRef.current = anexos
+  const itensRef = useRef([])
+  itensRef.current = itens
   const [enviandoAnexo, setEnviandoAnexo] = useState(false)
   const [erro, setErro] = useState('')
   const [ok, setOk] = useState('')
@@ -523,9 +525,17 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
 
       setProgAnexos(p => p && ({ ...p, etapa: 'fim' }))
       const falhas = lista.length - certos
-      setOk(certos
+      // Edital chegou: procura sozinho os grupos na tabela do TR/edital
+      let msgGrupos = ''
+      if (certos && itensRef.current.length > 1 && !itensRef.current.some(it => String(it.grupo || '').trim())) {
+        setOk(`${base} Procurando os grupos/lotes no edital…`)
+        await new Promise(res => setTimeout(res, 300))
+        const g = await gruposDoEdital(true)
+        if (g.aplicou) msgGrupos = ` ▦ Grupos lidos do edital — ${g.resumo}.${g.faltam ? ` ${g.faltam} item(ns) sem grupo.` : ''} Confira.`
+      }
+      setOk((certos
         ? `${base} ${certos} de ${lista.length} arquivo(s) do edital anexado(s)${parou ? ' (você parou a busca)' : ''}${falhas && !parou ? ` — ${falhas} falharam, veja o motivo abaixo` : ''}.`
-        : `${base} Encontrei ${lista.length} documento(s), mas não consegui anexar nenhum${parou ? ' (você parou a busca)' : ''} — veja o motivo abaixo.`)
+        : `${base} Encontrei ${lista.length} documento(s), mas não consegui anexar nenhum${parou ? ' (você parou a busca)' : ''} — veja o motivo abaixo.`) + msgGrupos)
     } catch (e) {
       setOk(`${base} Não consegui buscar os arquivos automaticamente (${e.message}); anexe manualmente se precisar.`)
       setProgAnexos(null)
@@ -703,9 +713,44 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
     return { itens: novos, aviso: fora ? ` ${fora} item(ns) ficaram fora das faixas.` : '' }
   }
 
-  // Botão "Detectar grupos": procura "Lote 2" / "Grupo II" na descrição;
-  // se não achar, abre o campo de faixas
-  function detectarGrupos() {
+  // Lê a tabela de grupos no termo de referência / edital anexados.
+  // automatico = rodando sozinho depois de anexar: só aplica se achar 2 ou
+  // mais grupos cobrindo quase todos os itens (um "Lote 1" solto num edital
+  // que não é por lote não pode virar grupo único e travar a escolha).
+  async function gruposDoEdital(automatico) {
+    const lista = itensRef.current
+    const arquivos = anexosRef.current.filter(x => x.id && /\.pdf$/i.test(x.nome || ''))
+    if (lista.length < 2 || !arquivos.length) return { aplicou: false, motivo: arquivos.length ? '' : 'sem PDF anexado' }
+    if (lista.some(it => String(it.grupo || '').trim())) return { aplicou: false, motivo: 'já tem grupo' }
+    let r
+    try {
+      r = await fetch('/api/licitacoes/grupos-edital', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          arquivos: arquivos.map(x => ({ id: x.id, nome: x.nome })),
+          itens: lista.map(it => ({ numero: it.numero, quantidade: it.quantidade, valorUnitarioRef: it.valorUnitarioRef })),
+        }),
+      }).then(x => x.json())
+    } catch { return { aplicou: false, motivo: 'falha de conexão' } }
+    if (!r?.sucesso) return { aplicou: false, motivo: r?.erro || 'erro' }
+    const minimo = Math.max(2, Math.ceil(lista.length * 0.9))
+    if (r.cobertos < minimo || (automatico && r.grupos.length < 2)) {
+      return { aplicou: false, motivo: r.cobertos ? `só achei o grupo de ${r.cobertos} de ${lista.length} itens` : 'o edital não traz tabela por grupo/lote' }
+    }
+    // Usa a lista mais recente: o usuário pode ter mexido enquanto lia
+    const novos = itensRef.current.map(it => {
+      const g = r.mapa[String(parseInt(it.numero, 10))]
+      return g && !String(it.grupo || '').trim() ? { ...it, grupo: g } : it
+    })
+    setItens(novos)
+    const faltam = (novos || []).filter(it => !String(it.grupo || '').trim()).length
+    return { aplicou: true, resumo: resumoGrupos(novos || []), faltam, lidos: r.lidos }
+  }
+
+  // Botão "Detectar grupos": 1) descrição dos itens  2) tabela do edital/TR
+  // anexado  3) abre o campo para colar a página do portal
+  const [detectandoGrupos, setDetectandoGrupos] = useState(false)
+  async function detectarGrupos() {
     if (!itens.length) { setErro('Importe ou inclua os itens primeiro.'); return }
     setErro('')
     const pelaDescricao = itens.map(it => { const g = loteNaDescricao(it.descricao); return g ? { ...it, grupo: g } : it })
@@ -714,8 +759,18 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
       setOk(`Grupos lidos da descrição dos itens — ${resumoGrupos(pelaDescricao)}. Confira.`)
       return
     }
+    if (itens.some(it => String(it.grupo || '').trim())) {
+      setOk('Os itens já têm grupo. Para refazer, limpe a coluna Grupo ou use "▦ Grupos do portal".'); return
+    }
+    setDetectandoGrupos(true); setOk('📄 Procurando a tabela de grupos no termo de referência / edital anexado… (até 1 min)')
+    const r = await gruposDoEdital(false)
+    setDetectandoGrupos(false)
+    if (r.aplicou) {
+      setOk(`Grupos lidos do edital (${(r.lidos || []).join(', ')}) — ${r.resumo}.${r.faltam ? ` ${r.faltam} item(ns) ficaram sem grupo, confira.` : ''} Confira com o portal antes de salvar.`)
+      return
+    }
     setFaixaAberta(true)
-    setOk('A descrição dos itens não diz o grupo. Cole abaixo a página do portal (Ctrl+A, Ctrl+C) ou informe as faixas.')
+    setOk(`Não consegui tirar os grupos do edital${r.motivo ? ` (${r.motivo})` : ''}. Cole abaixo a página do portal (Ctrl+A, Ctrl+C) ou informe as faixas.`)
   }
 
   const numerar = lista => lista
@@ -891,9 +946,9 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
                     aplicar a {itens.filter(it => !buscaItemLic || String(it.descricao || '').toLowerCase().includes(buscaItemLic.toLowerCase())).length} item(ns)
                   </button>
                 )}
-                <button className="iBtn" onClick={detectarGrupos} disabled={!itens.length}
-                  title="Procura 'Lote 2' / 'Grupo II' na descrição dos itens; se não achar, abre as faixas">
-                  🔎 Detectar grupos
+                <button className="iBtn" onClick={detectarGrupos} disabled={!itens.length || detectandoGrupos}
+                  title="Procura os grupos na descrição dos itens e na tabela do termo de referência / edital anexado">
+                  {detectandoGrupos ? 'Lendo o edital...' : '🔎 Detectar grupos'}
                 </button>
                 <button className="iBtn" onClick={() => setFaixaAberta(v => !v)} disabled={!itens.length}
                   title="Define o grupo por faixa de itens (1-25; 26-53) ou por quantidade (25, 28)">

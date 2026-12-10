@@ -8,6 +8,7 @@ import PainelCotacao from '@/components/PainelCotacao'
 import PainelDocumentos from '@/components/PainelDocumentos'
 import PainelQualificacaoTecnica from '@/components/PainelQualificacaoTecnica'
 import Toggle from '@/components/Toggle'
+import TabelaItensGrupos from '@/components/TabelaItensGrupos'
 import { enviarAoGAS } from '@/lib/gasClient'
 import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
 import { precoProposta, precoLance } from '@/lib/preco'
@@ -558,6 +559,9 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                     <button className="iBtn" onClick={() => setItens(a => a.map(it =>
                       itemVisivel(it, buscaItem, somenteSelecionados) ? { ...it, participar: false } : it))}>Desmarcar todos</button>
                   </div>
+                  {itens.some(it => String(it.grupo || '').trim()) ? (
+                    <TabelaItensGrupos itens={itens} setItens={setItens} busca={buscaItem} somenteSelecionados={somenteSelecionados} />
+                  ) : (
                   <div style={{ overflowX: 'auto' }}>
                     <table className="tbl-proposta">
                       <thead>
@@ -604,7 +608,14 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
                       </tbody>
                     </table>
                   </div>
+                  )}
                   <p className="dica-menus" style={{ marginTop: 6 }}>
+                    {(() => {
+                      const gs = [...new Set(itens.map(it => String(it.grupo || '').trim()).filter(Boolean))]
+                      if (!gs.length) return null
+                      const gm = gs.filter(g => itens.filter(it => String(it.grupo || '').trim() === g).every(it => it.participar))
+                      return <>{gm.length} de {gs.length} grupo(s) marcado(s){gm.length ? ` (${gm.map(g => 'Grupo ' + g).join(', ')})` : ''}, </>
+                    })()}
                     {marcados.length} de {itens.length} item(ns) marcado(s). Os preços são definidos na próxima fase,
                     Inscrição de proposta, onde só estes itens aparecem.
                   </p>
