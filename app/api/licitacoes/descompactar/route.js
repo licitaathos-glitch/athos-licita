@@ -3,13 +3,16 @@ import { chamarGAS } from '@/lib/gas'
 import { lerAba, atualizarLinha } from '@/lib/google'
 import { getUsuarioFromReq, podeEditar, podeAcessarMenu, empresasComMenu } from '@/lib/auth'
 import { descompactar, tipoCompactado, ehNomeCompactado } from '@/lib/descompactar'
+import { chaveNome } from '@/lib/chaveNome'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
 
 // Abre um anexo .rar/.zip que já está no Drive e anexa os arquivos de dentro.
 //
-// Corpo: { driveFileId, nome, empresaNome, licitacaoId? }
+// Corpo: { driveFileId, nome, empresaNome, licitacaoId?, ignorarNomes? }
+//  - ignorarNomes: nomes de arquivos que a licitação já tem — esses não são
+//    gravados de novo (re-extração do mesmo .zip devolve só o que é novo)
 //  - com licitacaoId: troca, na própria licitação (aba Licitacoes), o anexo
 //    compactado pelos arquivos extraídos — é o que a IA lê em seguida;
 //    sem driveFileId, abre todos os compactados anexados a ela.
@@ -53,7 +56,8 @@ export async function POST(req) {
     if (!alvos.length) return NextResponse.json({ sucesso: true, arquivos: [], trocados: 0, ignorados: [], falhas: [] })
 
     const extraidosPorAlvo = new Map()
-    const ignorados = [], falhas = []
+    const ignorados = [], falhas = [], jaExistiam = []
+    const ignorarChaves = new Set((Array.isArray(b.ignorarNomes) ? b.ignorarNomes : []).map(chaveNome).filter(Boolean))
 
     for (const alvo of alvos) {
       if (restante() < 15000) { falhas.push(`${alvo.nome || 'compactado'}: tempo esgotado antes de abrir`); continue }
@@ -69,6 +73,14 @@ export async function POST(req) {
       catch (e) { falhas.push(`${alvo.nome || r.nomeArquivo}: ${e.message}`); continue }
       ignorados.push(...conteudo.ignorados)
       if (!conteudo.arquivos.length) { falhas.push(`${alvo.nome || r.nomeArquivo}: está vazio`); continue }
+      // Extraindo de novo o mesmo edital: o que a licitação já tem não sobe outra vez
+      if (ignorarChaves.size) {
+        conteudo.arquivos = conteudo.arquivos.filter(a => {
+          if (!ignorarChaves.has(chaveNome(a.nome))) return true
+          jaExistiam.push(a.nome); return false
+        })
+        if (!conteudo.arquivos.length) continue
+      }
 
       // 3) grava cada arquivo no Drive, 4 de cada vez
       const gravados = new Array(conteudo.arquivos.length).fill(null)
@@ -118,8 +130,9 @@ export async function POST(req) {
       return NextResponse.json({ sucesso: true, arquivos, anexos: novos, anexoDriveId: campos.anexoDriveId ?? principal, anexoDriveUrl: campos.anexoDriveUrl ?? linha.anexoDriveUrl, trocados, ignorados, falhas })
     }
 
-    if (!arquivos.length) return NextResponse.json({ sucesso: false, erro: falhas.join(' · ') || 'Nada para extrair.', falhas })
-    return NextResponse.json({ sucesso: true, arquivos, trocados, ignorados, falhas })
+    if (!arquivos.length && jaExistiam.length && !falhas.length) return NextResponse.json({ sucesso: true, arquivos: [], jaExistiam, trocados, ignorados, falhas })
+    if (!arquivos.length) return NextResponse.json({ sucesso: false, erro: falhas.join(' · ') || 'Nada para extrair.', falhas, jaExistiam })
+    return NextResponse.json({ sucesso: true, arquivos, jaExistiam, trocados, ignorados, falhas })
   } catch (e) {
     return NextResponse.json({ sucesso: false, erro: 'Erro ao descompactar: ' + e.message }, { status: 500 })
   }

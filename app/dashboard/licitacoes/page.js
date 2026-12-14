@@ -2,6 +2,7 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
 import { lerGruposDoTexto, aplicarGruposLidos } from '@/lib/gruposTexto'
+import { chaveNome } from '@/lib/chaveNome'
 import { anexarArquivoPNCP } from '@/lib/anexoPncpClient'
 import { useSearchParams } from 'next/navigation'
 import { useApp } from '@/lib/AppContext'
@@ -476,15 +477,58 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
       const lista = [...r.arquivos].sort((a, b) => ordem(a) - ordem(b))
       setProgAnexos({ etapa: 'anexando', itens: lista.map(a => ({ nome: nomeDe(a), status: 'espera' })) })
 
-      // 2) um arquivo por vez, cada um aparece e é anexado ao chegar
-      let certos = 0, parou = false
+      // 2) um arquivo por vez, cada um aparece e é anexado ao chegar.
+      //
+      // Buscar de novo (licitação alterada) NÃO pode duplicar anexos. Cada
+      // anexo vindo do PNCP guarda o endereço do documento lá (pncpUrl) — é a
+      // identidade dele, não o nome:
+      //  • mesmo endereço já anexado → pula, sem baixar nada
+      //  • anexo antigo sem endereço guardado, mesmo nome → é o mesmo: só
+      //    registra o endereço (e acerta o nome, se o tipo foi acrescentado)
+      //  • nome igual a um anexo do PNCP, mas endereço diferente → o órgão
+      //    publicou uma VERSÃO NOVA: anexa com "(nova versão dd-mm)" e marca a
+      //    anterior como "(versão anterior)"
+      //  • .zip/.rar: os arquivos de dentro herdam o endereço do compactado; e
+      //    o que a licitação já tem não é gravado de novo
+      const hojeCurto = () => { const d = new Date(); return String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') }
+      const dataCurta = iso => /^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso.slice(8, 10) + '-' + iso.slice(5, 7) : hojeCurto()
+      let certos = 0, parou = false, pulados = 0
+      const novidades = []
       for (let i = 0; i < lista.length; i++) {
         if (pararAnexosRef.current) { parou = true; break }
-        const a = lista[i], nome = nomeDe(a)
-        if (anexosRef.current.some(x => x.nome === nome)) { marcar(i, { status: 'ok', erro: 'já estava anexado' }); certos++; continue }
-        // Anexado antes com o nome sem o tipo (ex.: "13" em vez de "Edital - 13"):
-        // anexa de novo com o nome certo e tira o antigo, para a IA reconhecer
-        const nomeAntigo = a.nomeOriginal && a.nomeOriginal !== nome ? a.nomeOriginal : ''
+        const a = lista[i]
+        let nome = nomeDe(a)
+        const atuais = anexosRef.current
+
+        // a) este documento do PNCP já foi anexado (ele ou o conteúdo do .zip dele)
+        if (atuais.some(x => x.pncpUrl && x.pncpUrl === a.url)) {
+          marcar(i, { status: 'ok', erro: 'já estava anexado' }); certos++; pulados++; continue
+        }
+        // b) anexo antigo (sem endereço guardado) com o mesmo nome — e mesmo
+        //    tipo de arquivo: "Edital.zip" não é o mesmo que "Edital.pdf"
+        const chaves = [chaveNome(nome), chaveNome(a.nomeOriginal)].filter(Boolean)
+        const extDe = n => ((String(n || '').match(/\.([a-z0-9]{2,5})$/i) || [])[1] || '').toLowerCase()
+        const extNovo = extDe(nome) || extDe(a.nomeOriginal)
+        const mesmoTipo = x => !extNovo || extNovo === extDe(x.nome)
+        const iLegado = atuais.findIndex(x => !x.pncpUrl && mesmoTipo(x) && chaves.includes(chaveNome(x.nome)))
+        if (iLegado >= 0) {
+          const antigo = atuais[iLegado]
+          // "13.pdf" vira "Edital - 13.pdf" na lista: a IA escolhe pelo nome
+          const ext = (antigo.nome.match(/\.[a-z0-9]{2,5}$/i) || [''])[0]
+          const novoNome = chaveNome(antigo.nome) === chaveNome(nome) ? antigo.nome : nome.replace(/\.[a-z0-9]{2,5}$/i, '') + ext
+          setAnexos(l => l.map((x, j) => j === iLegado ? { ...x, nome: novoNome, pncpUrl: a.url } : x))
+          marcar(i, { status: 'ok', erro: 'já estava anexado' }); certos++; pulados++; continue
+        }
+        // c) mesmo nome de um anexo do PNCP, endereço diferente: versão nova
+        const anterior = ehCompactado(nome) ? null : atuais.find(x => x.pncpUrl && !x.versaoAnterior && !x.deCompactado && mesmoTipo(x) &&
+          chaves.includes(chaveNome(String(x.nome).replace(/ \(nova versão \d{2}-\d{2}\)/, ''))))
+        if (anterior) {
+          nome = nome.replace(/(\.[a-z0-9]{2,5})?$/i, m => ` (nova versão ${dataCurta(a.data)})${m}`)
+          marcar(i, { nome })
+        }
+
+        // d) zip/rar já aberto antes (anexos antigos, sem endereço): não regrava o conteúdo
+        const nomesAtuais = atuais.map(x => x.nome)
         marcar(i, { status: 'enviando' })
         try {
           const up = await anexarArquivoPNCP({ url: a.url, nomeArquivo: nome, empresaNome })
@@ -492,13 +536,21 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
             // Edital publicado em .rar/.zip: abre e anexa os arquivos de dentro
             // no lugar do compactado — a IA só lê PDF
             marcar(i, { status: 'enviando', erro: 'abrindo o compactado…' })
-            const dz = await descompactarAnexo({ driveFileId: up.id, nome: up.nome || nome, empresaNome })
-            if (dz.sucesso && dz.arquivos?.length) {
+            const dz = await descompactarAnexo({ driveFileId: up.id, nome: up.nome || nome, empresaNome, ignorarNomes: nomesAtuais })
+            if (dz.sucesso && (dz.arquivos?.length || dz.jaExistiam?.length)) {
               certos++
-              marcar(i, { status: 'ok', erro: `aberto: ${dz.arquivos.map(x => x.nome).join(', ')}` })
+              const novos = (dz.arquivos || []).map(x => ({ ...x, pncpUrl: a.url, deCompactado: up.nome || nome }))
+              const jaTinha = new Set((dz.jaExistiam || []).map(chaveNome))
+              if (!novos.length) pulados++
+              else novidades.push(...novos.map(x => x.nome))
+              marcar(i, { status: 'ok', erro: novos.length
+                ? `aberto: ${novos.map(x => x.nome).join(', ')}${jaTinha.size ? ` · ${jaTinha.size} já estavam anexados` : ''}`
+                : 'já estava anexado (conteúdo do compactado)' })
               setAnexos(l => {
-                const todos = [...l, ...dz.arquivos.filter(x => !l.some(y => y.nome === x.nome))]
-                if (!l.length) { set('anexoDriveId', dz.arquivos[0].id || ''); set('anexoDriveUrl', dz.arquivos[0].url || '') }
+                // os que já existiam passam a apontar para este documento do PNCP
+                const marcados = l.map(x => !x.pncpUrl && jaTinha.has(chaveNome(x.nome)) ? { ...x, pncpUrl: a.url, deCompactado: up.nome || nome } : x)
+                const todos = [...marcados, ...novos.filter(x => !marcados.some(y => chaveNome(y.nome) === chaveNome(x.nome)))]
+                if (!l.length && novos[0]) { set('anexoDriveId', novos[0].id || ''); set('anexoDriveUrl', novos[0].url || '') }
                 return todos
               })
               continue
@@ -507,13 +559,23 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
           }
           if (up.sucesso) {
             certos++
-            if (!ehCompactado(up.nome || nome)) marcar(i, { status: 'ok' })
+            if (!ehCompactado(up.nome || nome)) marcar(i, { status: 'ok', erro: anterior ? 'versão nova publicada no PNCP' : '' })
+            novidades.push(up.nome || nome)
             setAnexos(l => {
-              const novo = { nome: up.nome || nome, url: up.url, id: up.id }
-              const iAntigo = nomeAntigo ? l.findIndex(x => x.nome === nomeAntigo || x.nome === nomeAntigo + '.pdf') : -1
-              const todos = iAntigo >= 0 ? l.map((x, j) => j === iAntigo ? novo : x) : [...l, novo]
-              if (!l.length || iAntigo === 0) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
-              return todos
+              const novo = { nome: up.nome || nome, url: up.url, id: up.id, pncpUrl: a.url }
+              if (anterior) {
+                // a nova versão fica no lugar da anterior (é a que a IA lê
+                // primeiro); a anterior vai para o fim, identificada
+                const iAnt = l.findIndex(x => x.pncpUrl === anterior.pncpUrl)
+                const resto = l.filter((x, j) => j !== iAnt)
+                const velho = { ...l[iAnt], versaoAnterior: true,
+                  nome: String(l[iAnt].nome).replace(/(\.[a-z0-9]{2,5})?$/i, m => ` (versão anterior)${m}`) }
+                const todos = [...resto.slice(0, iAnt), novo, ...resto.slice(iAnt), velho]
+                if (iAnt === 0) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
+                return todos
+              }
+              if (!l.length) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
+              return [...l, novo]
             })
           } else {
             marcar(i, { status: 'falhou', erro: up.erro || 'erro desconhecido' })
@@ -533,8 +595,11 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         const g = await gruposDoEdital(true)
         if (g.aplicou) msgGrupos = ` ▦ Grupos lidos do edital — ${g.resumo}.${g.faltam ? ` ${g.faltam} item(ns) sem grupo.` : ''} Confira.`
       }
+      const resumoBusca = pulados && !novidades.length
+        ? `nenhum documento novo no PNCP — os ${pulados} já estavam anexados (nada foi baixado de novo)`
+        : `${novidades.length} novo(s) anexado(s)${pulados ? `, ${pulados} já estavam anexados (não baixei de novo)` : ''}`
       setOk((certos
-        ? `${base} ${certos} de ${lista.length} arquivo(s) do edital anexado(s)${parou ? ' (você parou a busca)' : ''}${falhas && !parou ? ` — ${falhas} falharam, veja o motivo abaixo` : ''}.`
+        ? `${base} ${resumoBusca}${parou ? ' (você parou a busca)' : ''}${falhas && !parou ? ` — ${falhas} falharam, veja o motivo abaixo` : ''}.`
         : `${base} Encontrei ${lista.length} documento(s), mas não consegui anexar nenhum${parou ? ' (você parou a busca)' : ''} — veja o motivo abaixo.`) + msgGrupos)
     } catch (e) {
       setOk(`${base} Não consegui buscar os arquivos automaticamente (${e.message}); anexe manualmente se precisar.`)
