@@ -500,8 +500,12 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         let nome = nomeDe(a)
         const atuais = anexosRef.current
 
-        // a) este documento do PNCP já foi anexado (ele ou o conteúdo do .zip dele)
-        if (atuais.some(x => x.pncpUrl && x.pncpUrl === a.url)) {
+        // a) este documento do PNCP já foi anexado (ele ou o conteúdo do .zip
+        //    dele). Exceção: ficou anexado ainda COMPACTADO (não abriu da outra
+        //    vez) — aí baixa de novo para abrir e trocar pelo conteúdo
+        const doMesmoEndereco = atuais.filter(x => x.pncpUrl && x.pncpUrl === a.url)
+        let compactadoFechado = doMesmoEndereco.find(x => ehCompactado(x.nome)) || null
+        if (doMesmoEndereco.length && !compactadoFechado) {
           marcar(i, { status: 'ok', erro: 'já estava anexado' }); certos++; pulados++; continue
         }
         // b) anexo antigo (sem endereço guardado) com o mesmo nome — e mesmo
@@ -510,8 +514,10 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         const extDe = n => ((String(n || '').match(/\.([a-z0-9]{2,5})$/i) || [])[1] || '').toLowerCase()
         const extNovo = extDe(nome) || extDe(a.nomeOriginal)
         const mesmoTipo = x => !extNovo || extNovo === extDe(x.nome)
-        const iLegado = atuais.findIndex(x => !x.pncpUrl && mesmoTipo(x) && chaves.includes(chaveNome(x.nome)))
-        if (iLegado >= 0) {
+        const iLegado = compactadoFechado ? -1 : atuais.findIndex(x => !x.pncpUrl && mesmoTipo(x) && chaves.includes(chaveNome(x.nome)))
+        // .rar/.zip antigo que ficou fechado: não pula, abre agora
+        if (iLegado >= 0 && ehCompactado(atuais[iLegado].nome)) compactadoFechado = atuais[iLegado]
+        else if (iLegado >= 0) {
           const antigo = atuais[iLegado]
           // "13.pdf" vira "Edital - 13.pdf" na lista: a IA escolhe pelo nome
           const ext = (antigo.nome.match(/\.[a-z0-9]{2,5}$/i) || [''])[0]
@@ -520,7 +526,7 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
           marcar(i, { status: 'ok', erro: 'já estava anexado' }); certos++; pulados++; continue
         }
         // c) mesmo nome de um anexo do PNCP, endereço diferente: versão nova
-        const anterior = ehCompactado(nome) ? null : atuais.find(x => x.pncpUrl && !x.versaoAnterior && !x.deCompactado && mesmoTipo(x) &&
+        const anterior = (ehCompactado(nome) || compactadoFechado) ? null : atuais.find(x => x.pncpUrl && !x.versaoAnterior && !x.deCompactado && mesmoTipo(x) &&
           chaves.includes(chaveNome(String(x.nome).replace(/ \(nova versão \d{2}-\d{2}\)/, ''))))
         if (anterior) {
           nome = nome.replace(/(\.[a-z0-9]{2,5})?$/i, m => ` (nova versão ${dataCurta(a.data)})${m}`)
@@ -528,10 +534,36 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         }
 
         // d) zip/rar já aberto antes (anexos antigos, sem endereço): não regrava o conteúdo
-        const nomesAtuais = atuais.map(x => x.nome)
-        marcar(i, { status: 'enviando' })
+        const nomesAtuais = atuais.filter(x => !ehCompactado(x.nome)).map(x => x.nome)
+        // Coloca o conteúdo do compactado na lista: tira o compactado fechado
+        // (se houver) e liga ao endereço do PNCP o que já existia
+        const entrarConteudo = (novosBrutos, jaExistiam, nomeComp) => {
+          const novos = (novosBrutos || []).map(x => ({ ...x, pncpUrl: a.url, deCompactado: nomeComp }))
+          const jaTinha = new Set((jaExistiam || []).map(chaveNome))
+          setAnexos(l => {
+            const semFechado = compactadoFechado ? l.filter(x => x !== compactadoFechado && !(x.id && x.id === compactadoFechado.id)) : l
+            const marcados = semFechado.map(x => !x.pncpUrl && jaTinha.has(chaveNome(x.nome)) ? { ...x, pncpUrl: a.url, deCompactado: nomeComp } : x)
+            const todos = [...marcados, ...novos.filter(x => !marcados.some(y => chaveNome(y.nome) === chaveNome(x.nome)))]
+            const principalSaiu = compactadoFechado && (f.anexoDriveId === compactadoFechado.id)
+            if ((!semFechado.length || principalSaiu) && todos[0]) { set('anexoDriveId', todos[0].id || ''); set('anexoDriveUrl', todos[0].url || '') }
+            return todos
+          })
+          return { novos, jaTinha }
+        }
+        marcar(i, { status: 'enviando', erro: compactadoFechado ? 'abrindo o compactado que ficou fechado…' : '' })
         try {
-          const up = await anexarArquivoPNCP({ url: a.url, nomeArquivo: nome, empresaNome })
+          const up = await anexarArquivoPNCP({ url: a.url, nomeArquivo: nome, empresaNome, abrirCompactado: true, ignorarNomes: nomesAtuais })
+          // O servidor já abriu o .rar/.zip e gravou o que está dentro
+          if (up.sucesso && up.compactado) {
+            certos++
+            const { novos, jaTinha } = entrarConteudo(up.arquivos, up.jaExistiam, up.nome || nome)
+            if (!novos.length) pulados++
+            else novidades.push(...novos.map(x => x.nome))
+            marcar(i, { status: 'ok', erro: (novos.length
+              ? `aberto: ${novos.map(x => x.nome).join(', ')}${jaTinha.size ? ` · ${jaTinha.size} já estavam anexados` : ''}`
+              : 'já estava anexado (conteúdo do compactado)') + (up.falhas?.length ? ` · falhou: ${up.falhas.join('; ')}` : '') })
+            continue
+          }
           if (up.sucesso && ehCompactado(up.nome || nome)) {
             // Edital publicado em .rar/.zip: abre e anexa os arquivos de dentro
             // no lugar do compactado — a IA só lê PDF
@@ -539,23 +571,17 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
             const dz = await descompactarAnexo({ driveFileId: up.id, nome: up.nome || nome, empresaNome, ignorarNomes: nomesAtuais })
             if (dz.sucesso && (dz.arquivos?.length || dz.jaExistiam?.length)) {
               certos++
-              const novos = (dz.arquivos || []).map(x => ({ ...x, pncpUrl: a.url, deCompactado: up.nome || nome }))
-              const jaTinha = new Set((dz.jaExistiam || []).map(chaveNome))
+              const { novos, jaTinha } = entrarConteudo(dz.arquivos, dz.jaExistiam, up.nome || nome)
               if (!novos.length) pulados++
               else novidades.push(...novos.map(x => x.nome))
               marcar(i, { status: 'ok', erro: novos.length
                 ? `aberto: ${novos.map(x => x.nome).join(', ')}${jaTinha.size ? ` · ${jaTinha.size} já estavam anexados` : ''}`
                 : 'já estava anexado (conteúdo do compactado)' })
-              setAnexos(l => {
-                // os que já existiam passam a apontar para este documento do PNCP
-                const marcados = l.map(x => !x.pncpUrl && jaTinha.has(chaveNome(x.nome)) ? { ...x, pncpUrl: a.url, deCompactado: up.nome || nome } : x)
-                const todos = [...marcados, ...novos.filter(x => !marcados.some(y => chaveNome(y.nome) === chaveNome(x.nome)))]
-                if (!l.length && novos[0]) { set('anexoDriveId', novos[0].id || ''); set('anexoDriveUrl', novos[0].url || '') }
-                return todos
-              })
               continue
             }
-            marcar(i, { status: 'ok', erro: 'anexado compactado — não consegui abrir: ' + (dz.erro || 'erro desconhecido') })
+            marcar(i, { status: 'ok', erro: 'anexado compactado — não consegui abrir: ' + (dz.erro || (dz.falhas || []).join(' · ') || up.avisoCompactado || 'erro desconhecido') })
+            // o compactado antigo, fechado, sai: fica só a cópia nova
+            if (compactadoFechado) setAnexos(l => l.filter(x => x !== compactadoFechado))
           }
           if (up.sucesso) {
             certos++

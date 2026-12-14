@@ -3,12 +3,14 @@ import { chamarGAS } from '@/lib/gas'
 import { getUsuarioFromReq, podeEditar, podeAcessarMenu } from '@/lib/auth'
 import { normalizarUrlPNCP } from '@/lib/pncpArquivos'
 import { tipoCompactado } from '@/lib/descompactar'
+import { abrirEGravar } from '@/lib/abrirCompactado'
 
 export const maxDuration = 60
 
 // Baixa um documento publicado no PNCP e grava na pasta da empresa no Drive.
 // O download é feito aqui no servidor; o Apps Script só recebe o arquivo pronto.
 export async function POST(req) {
+  const inicioRota = Date.now()
   try {
     const usuario = await getUsuarioFromReq(req)
     if (!usuario) return NextResponse.json({ sucesso: false, erro: 'Não autenticado.' }, { status: 401 })
@@ -37,7 +39,7 @@ export async function POST(req) {
     // Orçamento total de tempo: a função da Vercel é encerrada aos 60 s sem
     // devolver JSON, e o navegador só descobria isso depois de esperar tudo.
     // Respondendo com erro limpo em ~42 s, o cliente já pode tentar o Apps Script.
-    const fim = Date.now() + 42000
+    const fim = Date.now() + 38000
     const estouro = () => { const e = new Error('tempo esgotado'); e.name = 'AbortError'; return e }
     async function pegar(endereco) {
       const restante = fim - Date.now()
@@ -103,10 +105,6 @@ export async function POST(req) {
     } catch (e) {
       return NextResponse.json({ sucesso: false, erro: 'O PNCP não respondeu a tempo ao baixar o conteúdo do arquivo (tempo esgotado).' })
     }
-    if (buffer.length > 25 * 1024 * 1024) {
-      return NextResponse.json({ sucesso: false, erro: 'Arquivo maior que 25 MB — baixe manualmente e anexe.' })
-    }
-
     const tipo = r.headers.get('content-type') || 'application/pdf'
     // Preserva a extensão sugerida pelo cabeçalho, quando o nome vier sem ela
     let nome = nomeArquivo || 'documento.pdf'
@@ -121,6 +119,28 @@ export async function POST(req) {
       else if (tipo.includes('word')) nome += '.docx'
     }
 
+    // Edital em .rar/.zip: abre aqui mesmo, com o arquivo já em memória, e
+    // grava no Drive só o que está dentro. Assim não importa o tamanho do
+    // compactado (o caminho pelo Drive esbarrava no limite de 8 MB do Apps Script).
+    let avisoCompactado = ''
+    if (compactado && corpo.abrirCompactado) {
+      const prazo = 57000 - (Date.now() - inicioRota)
+      if (prazo > 12000) {
+        const res = await abrirEGravar({ bytes: buffer, nome, empresaNome, ignorarNomes: corpo.ignorarNomes, prazoMs: prazo - 2000 })
+        if (!res.erro && (res.arquivos.length || res.jaExistiam.length)) {
+          return NextResponse.json({ sucesso: true, nome, compactado: true, arquivos: res.arquivos,
+            jaExistiam: res.jaExistiam, ignorados: res.ignorados, falhas: res.falhas })
+        }
+        avisoCompactado = res.erro || (res.falhas || []).join(' · ') || 'não consegui abrir'
+      } else {
+        avisoCompactado = 'sem tempo para abrir depois do download'
+      }
+    }
+
+    if (buffer.length > 25 * 1024 * 1024) {
+      return NextResponse.json({ sucesso: false, erro: 'Arquivo maior que 25 MB' + (avisoCompactado ? ` (compactado: ${avisoCompactado})` : '') + ' — baixe manualmente e anexe.' })
+    }
+
     const up = await chamarGAS({
       action: 'uploadAnexoEdital',
       base64: buffer.toString('base64'),
@@ -130,7 +150,7 @@ export async function POST(req) {
     })
     if (!up || !up.ok) return NextResponse.json({ sucesso: false, erro: (up && up.erro) || 'Falha ao gravar no Drive.' })
 
-    return NextResponse.json({ sucesso: true, nome, url: up.driveFileUrl, id: up.driveFileId })
+    return NextResponse.json({ sucesso: true, nome, url: up.driveFileUrl, id: up.driveFileId, avisoCompactado })
   } catch (e) {
     return NextResponse.json({ sucesso: false, erro: 'Erro ao anexar: ' + e.message }, { status: 500 })
   }

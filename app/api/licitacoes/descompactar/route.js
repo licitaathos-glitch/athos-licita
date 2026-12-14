@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
-import { chamarGAS } from '@/lib/gas'
 import { lerAba, atualizarLinha } from '@/lib/google'
 import { getUsuarioFromReq, podeEditar, podeAcessarMenu, empresasComMenu } from '@/lib/auth'
-import { descompactar, tipoCompactado, ehNomeCompactado } from '@/lib/descompactar'
-import { chaveNome } from '@/lib/chaveNome'
+import { tipoCompactado, ehNomeCompactado } from '@/lib/descompactar'
+import { baixarDoDrive } from '@/lib/driveArquivo'
+import { abrirEGravar } from '@/lib/abrirCompactado'
 
 export const maxDuration = 60
 export const runtime = 'nodejs'
@@ -57,54 +57,23 @@ export async function POST(req) {
 
     const extraidosPorAlvo = new Map()
     const ignorados = [], falhas = [], jaExistiam = []
-    const ignorarChaves = new Set((Array.isArray(b.ignorarNomes) ? b.ignorarNomes : []).map(chaveNome).filter(Boolean))
 
     for (const alvo of alvos) {
       if (restante() < 15000) { falhas.push(`${alvo.nome || 'compactado'}: tempo esgotado antes de abrir`); continue }
-      // 1) baixa o compactado do Drive (quem lê o Drive é o Apps Script)
-      const r = await chamarGAS({ action: 'baixarArquivoDrive', driveFileId: alvo.id }, Math.min(30, Math.floor(restante() / 1000) - 10))
-      if (!r?.ok || !r.base64) { falhas.push(`${alvo.nome || 'compactado'}: não consegui baixar do Drive (${r?.erro || 'sem resposta'})`); continue }
-      const bytes = Buffer.from(r.base64, 'base64')
-      if (!tipoCompactado(bytes, alvo.nome || r.nomeArquivo || '')) { falhas.push(`${alvo.nome || r.nomeArquivo}: não é um .rar/.zip válido`); continue }
+      // 1) baixa o compactado do Drive (em partes, se passar de 8 MB)
+      const d = await baixarDoDrive(alvo.id, Math.min(35000, restante() - 12000))
+      if (!d.ok) { falhas.push(`${alvo.nome || 'compactado'}: não consegui baixar do Drive (${d.erro})`); continue }
+      const nomeAlvo = alvo.nome || d.nome || ''
+      if (!tipoCompactado(d.bytes, nomeAlvo)) { falhas.push(`${nomeAlvo}: não é um .rar/.zip válido`); continue }
 
-      // 2) abre
-      let conteudo
-      try { conteudo = await descompactar(bytes, alvo.nome || r.nomeArquivo) }
-      catch (e) { falhas.push(`${alvo.nome || r.nomeArquivo}: ${e.message}`); continue }
-      ignorados.push(...conteudo.ignorados)
-      if (!conteudo.arquivos.length) { falhas.push(`${alvo.nome || r.nomeArquivo}: está vazio`); continue }
-      // Extraindo de novo o mesmo edital: o que a licitação já tem não sobe outra vez
-      if (ignorarChaves.size) {
-        conteudo.arquivos = conteudo.arquivos.filter(a => {
-          if (!ignorarChaves.has(chaveNome(a.nome))) return true
-          jaExistiam.push(a.nome); return false
-        })
-        if (!conteudo.arquivos.length) continue
-      }
-
-      // 3) grava cada arquivo no Drive, 4 de cada vez
-      const gravados = new Array(conteudo.arquivos.length).fill(null)
-      let proximo = 0
-      async function trabalhador() {
-        while (proximo < conteudo.arquivos.length) {
-          const i = proximo++
-          const a = conteudo.arquivos[i]
-          const segundos = Math.floor(restante() / 1000) - 2
-          if (segundos < 5) { falhas.push(`${a.nome}: tempo esgotado`); continue }
-          try {
-            const up = await chamarGAS({
-              action: 'uploadAnexoEdital',
-              base64: a.bytes.toString('base64'), mimeType: a.mimeType,
-              nomeArquivo: a.nome, empresaNome: empresaNome || 'Geral',
-            }, Math.min(40, segundos))
-            if (up?.ok) gravados[i] = { nome: a.nome, url: up.driveFileUrl, id: up.driveFileId }
-            else falhas.push(`${a.nome}: ${up?.erro || 'falha ao gravar no Drive'}`)
-          } catch (e) { falhas.push(`${a.nome}: ${e.message}`) }
-        }
-      }
-      await Promise.all([trabalhador(), trabalhador(), trabalhador(), trabalhador()])
-      const ok = gravados.filter(Boolean)
-      if (ok.length) extraidosPorAlvo.set(String(alvo.id), ok)
+      // 2) abre e grava cada arquivo de dentro (o que já existe não sobe de novo)
+      const res = await abrirEGravar({ bytes: d.bytes, nome: nomeAlvo, empresaNome, ignorarNomes: b.ignorarNomes, prazoMs: restante() - 2000 })
+      ignorados.push(...(res.ignorados || []))
+      jaExistiam.push(...(res.jaExistiam || []))
+      falhas.push(...(res.falhas || []))
+      if (res.erro) { falhas.push(`${nomeAlvo}: ${res.erro}`); continue }
+      // Tudo de dentro já estava anexado: o compactado sai da lista mesmo assim
+      if (res.arquivos.length || res.jaExistiam?.length) extraidosPorAlvo.set(String(alvo.id), res.arquivos)
     }
 
     const arquivos = [...extraidosPorAlvo.values()].flat()

@@ -6,6 +6,7 @@ const nextConfig = {
     serverComponentsExternalPackages: ['node-unrar-js', 'unpdf'],
     outputFileTracingIncludes: {
       '/api/licitacoes/descompactar': ['./node_modules/node-unrar-js/esm/js/unrar.wasm', './node_modules/node-unrar-js/dist/js/unrar.wasm'],
+      '/api/licitacoes/anexar-pncp': ['./node_modules/node-unrar-js/esm/js/unrar.wasm', './node_modules/node-unrar-js/dist/js/unrar.wasm'],
     },
   },
 }
