@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useApp } from '@/lib/AppContext'
 import { enviarAoGAS, lerBase64 } from '@/lib/gasClient'
-import VisualizadorArquivo, { idDoDrive } from '@/components/VisualizadorArquivo'
+import VisualizadorArquivo, { idDoDrive, urlDownload } from '@/components/VisualizadorArquivo'
 import { TIPOS_ACERVO, NATUREZAS, nomeTipoAcervo, ehProvaFormal, periodoTexto } from '@/lib/acervo'
 
 const UFS = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO']
@@ -168,7 +168,15 @@ export default function AcervoPage() {
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6, flexShrink: 0 }} onClick={ev => ev.stopPropagation()}>
-                {temArquivo && <button className="iBtn" title="Ver / baixar o PDF" onClick={() => setVerArquivo({ url: a.arquivoUrl, driveId: a.driveFileId || idDoDrive(a.arquivoUrl), nome: a.titulo || nomeTipoAcervo(a.tipo) })}>📄</button>}
+                {temArquivo ? (
+                  <>
+                    <button className="iBtn" title="Ver o PDF" onClick={() => setVerArquivo({ url: a.arquivoUrl, driveId: a.driveFileId || idDoDrive(a.arquivoUrl), nome: a.titulo || nomeTipoAcervo(a.tipo) })}>📄 Ver</button>
+                    <a className="iBtn iBtn-up" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }} title="Baixar o PDF" href={urlDownload(a.arquivoUrl, a.driveFileId || idDoDrive(a.arquivoUrl))} target="_blank" rel="noreferrer">⬇ Baixar</a>
+                  </>
+                ) : (
+                  <span title={somenteConsulta ? 'Este documento não tem PDF guardado' : 'Sem PDF guardado — clique em ✏️ e anexe o arquivo'}
+                    style={{ fontSize: 11, color: '#B45309', alignSelf: 'center', whiteSpace: 'nowrap' }}>sem PDF</span>
+                )}
                 {!somenteConsulta && <button className="iBtn" onClick={() => setEditando(a)}>✏️</button>}
                 {!somenteConsulta && <button className="iBtn iBtn-del" onClick={() => excluir(a)}>🗑</button>}
               </div>
@@ -197,6 +205,12 @@ export default function AcervoPage() {
                   <div style={{ fontSize: 12, color: '#B45309' }}>Sem serviços detalhados. {temArquivo ? 'Edite e use "🤖 Ler com IA" para extrair do PDF.' : 'Edite e preencha os serviços com as quantidades.'}</div>
                 )}
                 {a.observacoes && <p className="dica-menus" style={{ marginTop: 8 }}>{a.observacoes}</p>}
+                {!temArquivo && (
+                  <p style={{ fontSize: 12, color: '#B45309', margin: '8px 0 0' }}>
+                    Este documento não tem PDF guardado{a.origem === 'atas' ? ' (nem a ata/contrato de origem, em Atas e Contratos)' : ''}.
+                    {!somenteConsulta && ' Clique em ✏️ e anexe o arquivo para poder baixar.'}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -415,7 +429,8 @@ function ModalDocumento({ doc, empresaId, empresaNome, onFechar, onSalvo }) {
                 : <div>🤖 Envie o PDF do atestado, CAT ou contrato<div style={{ fontSize: 12, color: '#94A3B8', marginTop: 4 }}>a IA preenche contratante, período e a lista de serviços com quantidades · até 25 MB</div></div>}
           </label>
           {temArquivo && !lendo && (
-            <div style={{ marginTop: -8, marginBottom: 12 }}>
+            <div style={{ marginTop: -8, marginBottom: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <a className="iBtn iBtn-up" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }} href={urlDownload(f.arquivoUrl, f.driveFileId || idDoDrive(f.arquivoUrl))} target="_blank" rel="noreferrer">⬇ Baixar o PDF</a>
               <button className="iBtn" onClick={lerArquivoExistente}>🤖 Ler com IA o PDF já anexado</button>
             </div>
           )}
