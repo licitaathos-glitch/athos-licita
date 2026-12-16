@@ -395,6 +395,9 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
     setBuscandoItens(false)
   }
 
+  // "2027-01-08T11:00" → "08/01/2027 11:00"
+  const isoParaTexto = v => { const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})T?(\d{2}:\d{2})?/); return m ? `${m[3]}/${m[2]}/${m[1]}${m[4] ? ' ' + m[4] : ''}` : v }
+
   async function extrair() {
     const alvo = refPNCP()
     if (!alvo) { setErro('Cole o link do PNCP (ou preencha o nº de controle PNCP).'); return }
@@ -407,6 +410,19 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
       if (!r.sucesso) setErro((r.erro || 'Não foi possível extrair.') + (r.detalhe?.length ? ' [' + r.detalhe.join(' · ') + ']' : ''))
       else {
         const d = r.dados
+        // Licitação alterada (novo prazo de propostas): a data da sessão
+        // acompanha o novo limite quando estava vazia, quando era igual ao
+        // limite antigo, ou quando ficaria ANTES do novo limite — a disputa
+        // não acontece antes de acabar o prazo de propostas. Sessão marcada à
+        // mão para depois do limite continua como está.
+        const novoLimite = d.dataLimiteISO || ''
+        const sessaoAtual = f.dataSessao || ''
+        const seguirLimite = !!novoLimite && (
+          !sessaoAtual || sessaoAtual < novoLimite ||
+          (sessaoAtual === f.dataLimite && novoLimite !== f.dataLimite))
+        const avisoSessao = seguirLimite && sessaoAtual && sessaoAtual !== novoLimite
+          ? `📅 Data da sessão atualizada: ${isoParaTexto(sessaoAtual)} → ${isoParaTexto(novoLimite)} (acompanha o novo limite da proposta). `
+          : ''
         setF(o => ({
           ...o,
           objeto: d.objeto || o.objeto, numeroEdital: d.numeroEdital || o.numeroEdital,
@@ -415,14 +431,15 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
           valor: d.valorEstimado ? 'R$ ' + Number(d.valorEstimado).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : o.valor,
           dataAbertura: d.dataAberturaISO || o.dataAbertura, dataLimite: d.dataLimiteISO || o.dataLimite,
           srp: d.srp || o.srp, link: d.link || o.link,
+          dataSessao: seguirLimite ? novoLimite : o.dataSessao,
         }))
         let avisoGrupos = ''
         if (d.itens?.length) { const g = gruposAoImportar(d); setItens(g.lista); avisoGrupos = g.aviso }
         if (!d.itens?.length && d.diagItens?.length) {
           setErro('Dados carregados, mas o PNCP não devolveu itens. [' + d.diagItens.slice(0, 2).join(' · ') + ']')
         }
-        setOk('Dados extraídos do PNCP — confira antes de salvar. ' + avisoGrupos + ' Buscando os arquivos do edital...')
-        buscarEAnexarPNCP(alvo)
+        setOk('Dados extraídos do PNCP — confira antes de salvar. ' + avisoSessao + avisoGrupos + ' Buscando os arquivos do edital...')
+        buscarEAnexarPNCP(alvo, avisoSessao)
       }
     } catch (e) { setErro('Erro de conexão: ' + (e && e.message ? e.message : 'desconhecido')) }
     setExtraindo(false)
@@ -436,12 +453,13 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
   // terminar: com o PNCP lento, a tela parecia travada por minutos. Agora cada
   // etapa tem prazo, cada arquivo aparece (e é anexado) assim que chega, a falha
   // de um não derruba os outros, e dá para parar.
-  async function buscarEAnexarPNCP(link) {
+  async function buscarEAnexarPNCP(link, avisoExtra = '') {
     setBuscandoAnexosPNCP(true)
     pararAnexosRef.current = false
     setProgAnexos({ etapa: 'listando', itens: [] })
     const marcar = (i, patch) => setProgAnexos(p => p && ({ ...p, itens: p.itens.map((x, j) => j === i ? { ...x, ...patch } : x) }))
-    const base = 'Dados extraídos do PNCP — confira antes de salvar.'
+    // avisoExtra: o que a extração mudou e precisa continuar visível (ex.: data da sessão)
+    const base = 'Dados extraídos do PNCP — confira antes de salvar.' + (avisoExtra ? ' ' + avisoExtra.trim() : '')
 
     try {
       // 1) lista de documentos
