@@ -372,11 +372,17 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
   // link do portal de origem (Comprasnet, BLL...) depois da extração, e uma
   // licitação salva pelas Oportunidades já nasce assim — por isso o nº de
   // controle PNCP vem antes dele.
+  // Referência para extrair: o que estiver no campo de cima; senão o nº PNCP;
+  // senão o link do edital (pode ser de outro portal, como a BLL)
+  const ehRefPncp = v => /pncp\.gov\.br|\d{14}-\d+-\d+\/\d{4}/i.test(String(v || ''))
   const refPNCP = () => (linkPncp.trim() || f.numeroPNCP?.trim() || f.link?.trim() || '')
+  // Para itens e arquivos: sempre o PNCP quando houver (link de portal não serve)
+  const refSoPNCP = () => [linkPncp.trim(), f.numeroPNCP?.trim(), f.link?.trim()].find(ehRefPncp) || refPNCP()
 
   // Busca os itens no PNCP a partir da referência disponível
   async function importarItens() {
-    const alvo = refPNCP()
+    const alvo = refSoPNCP()
+    if (alvo && !ehRefPncp(alvo)) { setErro('Os itens vêm do PNCP: clique em "🔍 Extrair" para eu achar esta licitação no PNCP (ou cole o link do PNCP no campo de cima).'); return }
     if (!alvo) { setErro('Informe o link do PNCP (ou o nº de controle PNCP) para importar os itens.'); return }
     setErro(''); setBuscandoItens(true)
     try {
@@ -400,49 +406,85 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
 
   async function extrair() {
     const alvo = refPNCP()
-    if (!alvo) { setErro('Cole o link do PNCP (ou preencha o nº de controle PNCP).'); return }
+    if (!alvo && !(f.numeroEdital?.trim() && f.orgao?.trim())) {
+      setErro('Cole o link da licitação (PNCP ou BLL) — ou preencha o Nº do edital e o Órgão para eu procurar no PNCP.'); return
+    }
     setErro(''); setOk(''); setExtraindo(true)
+    const post = corpo => fetch('/api/licitacoes/extrair', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo),
+    }).then(x => x.json())
     try {
-      const r = await fetch('/api/licitacoes/extrair', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: alvo }),
-      }).then(x => x.json())
-      if (!r.sucesso) setErro((r.erro || 'Não foi possível extrair.') + (r.detalhe?.length ? ' [' + r.detalhe.join(' · ') + ']' : ''))
-      else {
-        const d = r.dados
-        // Licitação alterada (novo prazo de propostas): a data da sessão
-        // acompanha o novo limite quando estava vazia, quando era igual ao
-        // limite antigo, ou quando ficaria ANTES do novo limite — a disputa
-        // não acontece antes de acabar o prazo de propostas. Sessão marcada à
-        // mão para depois do limite continua como está.
-        const novoLimite = d.dataLimiteISO || ''
-        const sessaoAtual = f.dataSessao || ''
-        const seguirLimite = !!novoLimite && (
-          !sessaoAtual || sessaoAtual < novoLimite ||
-          (sessaoAtual === f.dataLimite && novoLimite !== f.dataLimite))
-        const avisoSessao = seguirLimite && sessaoAtual && sessaoAtual !== novoLimite
-          ? `📅 Data da sessão atualizada: ${isoParaTexto(sessaoAtual)} → ${isoParaTexto(novoLimite)} (acompanha o novo limite da proposta). `
-          : ''
-        setF(o => ({
-          ...o,
-          objeto: d.objeto || o.objeto, numeroEdital: d.numeroEdital || o.numeroEdital,
-          numeroPNCP: d.numeroPNCP || o.numeroPNCP, modalidade: d.modalidade || o.modalidade,
-          portal: d.portal || o.portal, uf: d.uf || o.uf, orgao: d.orgao || o.orgao, uasg: d.uasg || o.uasg,
-          valor: d.valorEstimado ? 'R$ ' + Number(d.valorEstimado).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : o.valor,
-          dataAbertura: d.dataAberturaISO || o.dataAbertura, dataLimite: d.dataLimiteISO || o.dataLimite,
-          srp: d.srp || o.srp, link: d.link || o.link,
-          dataSessao: seguirLimite ? novoLimite : o.dataSessao,
-        }))
-        let avisoGrupos = ''
-        if (d.itens?.length) { const g = gruposAoImportar(d); setItens(g.lista); avisoGrupos = g.aviso }
-        if (!d.itens?.length && d.diagItens?.length) {
-          setErro('Dados carregados, mas o PNCP não devolveu itens. [' + d.diagItens.slice(0, 2).join(' · ') + ']')
+      const r = await post({ link: alvo, numeroEdital: f.numeroEdital, orgao: f.orgao, uf: f.uf })
+      if (!r.sucesso) { setErro((r.erro || 'Não foi possível extrair.') + (r.detalhe?.length ? ' [' + r.detalhe.join(' · ') + ']' : '')); return }
+      let d = r.dados
+      let avisoPortal = ''
+      let linkArquivos = alvo
+
+      // Licitação de outro portal (BLL...): os dados do processo e as datas vêm
+      // do portal; itens, nº PNCP, UASG, SRP e arquivos vêm do PNCP, onde o
+      // edital também é publicado. O portal manda nas datas e no link.
+      if (r.outroPortal) {
+        avisoPortal = (r.avisos || []).join(' ') + ' '
+        linkArquivos = r.linkPncp || ''
+        if (r.linkPncp) {
+          setOk(`Dados lidos ${d.portal ? 'da ' + d.portal : 'do portal'}. ${avisoPortal}Buscando os itens no PNCP…`)
+          const p = await post({ link: r.linkPncp }).catch(e => ({ sucesso: false, erro: e.message }))
+          if (p.sucesso) {
+            const pd = p.dados
+            const doPortal = {}
+            ;['portal', 'modalidade', 'dataAberturaISO', 'dataLimiteISO', 'dataSessaoISO', 'link'].forEach(k => { if (d[k]) doPortal[k] = d[k] })
+            d = { ...pd, ...doPortal,
+              numeroEdital: d.numeroEdital || pd.numeroEdital,
+              objeto: pd.objeto || d.objeto,
+              valorEstimado: pd.valorEstimado || d.valorEstimado,
+              uf: pd.uf || d.uf || r.ufPncp, numeroPNCP: pd.numeroPNCP || r.numeroPNCP }
+          } else {
+            d = { ...d, numeroPNCP: r.numeroPNCP, uf: d.uf || r.ufPncp }
+            avisoPortal += `⚠️ Achei no PNCP, mas não consegui ler os itens (${p.erro}) — use "⬇ Importar do PNCP" em instantes. `
+          }
         }
-        setOk('Dados extraídos do PNCP — confira antes de salvar. ' + avisoSessao + avisoGrupos + ' Buscando os arquivos do edital...')
-        buscarEAnexarPNCP(alvo, avisoSessao)
+      }
+
+      // Licitação alterada (novo prazo de propostas): a data da sessão
+      // acompanha o novo limite quando estava vazia, quando era igual ao
+      // limite antigo, ou quando ficaria ANTES do novo limite — a disputa
+      // não acontece antes de acabar o prazo de propostas. Sessão marcada à
+      // mão para depois do limite continua como está. Se o portal informa a
+      // data da disputa (BLL), vale a do portal.
+      const novoLimite = d.dataLimiteISO || ''
+      const sessaoAtual = f.dataSessao || ''
+      const sessaoPortal = d.dataSessaoISO || ''
+      const seguirLimite = !sessaoPortal && !!novoLimite && (
+        !sessaoAtual || sessaoAtual < novoLimite ||
+        (sessaoAtual === f.dataLimite && novoLimite !== f.dataLimite))
+      const novaSessao = sessaoPortal || (seguirLimite ? novoLimite : '')
+      const avisoSessao = novaSessao && sessaoAtual && sessaoAtual !== novaSessao
+        ? `📅 Data da sessão atualizada: ${isoParaTexto(sessaoAtual)} → ${isoParaTexto(novaSessao)}${sessaoPortal ? ' (início da disputa no portal)' : ' (acompanha o novo limite da proposta)'}. `
+        : ''
+      setF(o => ({
+        ...o,
+        objeto: d.objeto || o.objeto, numeroEdital: d.numeroEdital || o.numeroEdital,
+        numeroPNCP: d.numeroPNCP || o.numeroPNCP, modalidade: d.modalidade || o.modalidade,
+        portal: d.portal || o.portal, uf: d.uf || o.uf, orgao: d.orgao || o.orgao, uasg: d.uasg || o.uasg,
+        valor: d.valorEstimado ? 'R$ ' + Number(d.valorEstimado).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : o.valor,
+        dataAbertura: d.dataAberturaISO || o.dataAbertura, dataLimite: d.dataLimiteISO || o.dataLimite,
+        srp: d.srp || o.srp, link: d.link || o.link,
+        dataSessao: novaSessao || o.dataSessao,
+      }))
+      let avisoGrupos = ''
+      if (d.itens?.length) { const g = gruposAoImportar(d); setItens(g.lista); avisoGrupos = g.aviso }
+      if (!d.itens?.length && d.diagItens?.length) {
+        setErro('Dados carregados, mas o PNCP não devolveu itens. [' + d.diagItens.slice(0, 2).join(' · ') + ']')
+      }
+      const origem = r.outroPortal ? `Dados extraídos ${d.portal ? 'da ' + d.portal : 'do portal'}${linkArquivos ? ' + PNCP' : ''}` : 'Dados extraídos do PNCP'
+      if (linkArquivos) {
+        setOk(`${origem} — confira antes de salvar. ${avisoPortal}${avisoSessao}${avisoGrupos} Buscando os arquivos do edital...`)
+        buscarEAnexarPNCP(linkArquivos, avisoPortal + avisoSessao)
+      } else {
+        setOk(`${origem} — confira antes de salvar. ${avisoPortal}${avisoSessao}${avisoGrupos}`)
       }
     } catch (e) { setErro('Erro de conexão: ' + (e && e.message ? e.message : 'desconhecido')) }
-    setExtraindo(false)
+    finally { setExtraindo(false) }
   }
 
   // Depois de extrair os dados, tenta já trazer e anexar os documentos
@@ -924,7 +966,7 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         </div>
         <div className="modal-body">
           <div className="pncp-box">
-            <label className="mini-lbl" style={{ color: '#1E40AF' }}>🔗 PREENCHIMENTO AUTOMÁTICO — LINK DO PNCP</label>
+            <label className="mini-lbl" style={{ color: '#1E40AF' }}>🔗 PREENCHIMENTO AUTOMÁTICO — LINK DA LICITAÇÃO (PNCP OU BLL)</label>
             <div style={{ display: 'flex', gap: 8 }}>
               <input value={linkPncp} onChange={e => setLinkPncp(e.target.value)}
                 placeholder={f.numeroPNCP ? 'Vazio = usa o nº PNCP ' + f.numeroPNCP : 'https://pncp.gov.br/app/editais/...'} />
@@ -1019,8 +1061,9 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
                   para trazer o edital do PNCP ou subir o arquivo manualmente. */}
               <button className="iBtn iBtn-up" disabled={buscandoAnexosPNCP}
                 onClick={() => {
-                  const ref = refPNCP()
+                  const ref = refSoPNCP()
                   if (!ref) { setErro('Cole o link do PNCP acima (ou preencha o nº PNCP) para buscar os arquivos.'); return }
+                  if (!ehRefPncp(ref)) { setErro('Os arquivos vêm do PNCP: clique em "🔍 Extrair" para eu achar esta licitação no PNCP (no portal eles ficam atrás de captcha).'); return }
                   setErro(''); buscarEAnexarPNCP(ref)
                 }}>
                 {buscandoAnexosPNCP ? 'Buscando...' : '📎 Extrair arquivos do edital'}
