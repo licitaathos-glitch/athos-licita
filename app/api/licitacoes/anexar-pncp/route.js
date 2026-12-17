@@ -4,6 +4,7 @@ import { getUsuarioFromReq, podeEditar, podeAcessarMenu } from '@/lib/auth'
 import { normalizarUrlPNCP } from '@/lib/pncpArquivos'
 import { tipoCompactado } from '@/lib/descompactar'
 import { abrirEGravar } from '@/lib/abrirCompactado'
+import { tipoWord, wordParaPdf } from '@/lib/wordParaPdf'
 
 export const maxDuration = 60
 
@@ -111,7 +112,10 @@ export async function POST(req) {
     // Compactado reconhecido pelo conteúdo (o nome do PNCP às vezes vem sem
     // extensão, ou com .pdf errado): a tela abre .rar/.zip pela extensão
     const compactado = tipoCompactado(buffer, nome)
-    if (compactado && !new RegExp('\\.' + compactado + '$', 'i').test(nome)) {
+    const word = compactado ? '' : tipoWord(buffer, nome)
+    if (word && !/\.(docx|docm|doc)$/i.test(nome)) {
+      nome = nome.replace(/\.pdf$/i, '') + '.' + word
+    } else if (compactado && !new RegExp('\\.' + compactado + '$', 'i').test(nome)) {
       nome = nome.replace(/\.pdf$/i, '') + '.' + compactado
     } else if (!/\.[a-z0-9]{2,5}$/i.test(nome)) {
       if (tipo.includes('pdf')) nome += '.pdf'
@@ -150,7 +154,21 @@ export async function POST(req) {
     })
     if (!up || !up.ok) return NextResponse.json({ sucesso: false, erro: (up && up.erro) || 'Falha ao gravar no Drive.' })
 
-    return NextResponse.json({ sucesso: true, nome, url: up.driveFileUrl, id: up.driveFileId, avisoCompactado })
+    // Word: grava junto uma cópia em PDF, que é o que a IA consegue ler
+    let convertido = null, avisoWord = ''
+    if (word && corpo.converterWord !== false) {
+      const conv = await wordParaPdf(buffer, nome)
+      if (conv.ok) {
+        try {
+          const upPdf = await chamarGAS({ action: 'uploadAnexoEdital', base64: conv.bytes.toString('base64'),
+            mimeType: 'application/pdf', nomeArquivo: conv.nome, empresaNome: empresaNome || 'Geral' })
+          if (upPdf?.ok) convertido = { nome: conv.nome, url: upPdf.driveFileUrl, id: upPdf.driveFileId, convertidoDe: nome }
+          else avisoWord = 'cópia em PDF não gravada: ' + (upPdf?.erro || 'erro')
+        } catch (e) { avisoWord = 'cópia em PDF não gravada: ' + e.message }
+      } else avisoWord = 'cópia em PDF não gerada: ' + conv.erro
+    }
+
+    return NextResponse.json({ sucesso: true, nome, url: up.driveFileUrl, id: up.driveFileId, avisoCompactado, convertido, avisoWord })
   } catch (e) {
     return NextResponse.json({ sucesso: false, erro: 'Erro ao anexar: ' + e.message }, { status: 500 })
   }

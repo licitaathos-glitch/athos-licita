@@ -1,6 +1,6 @@
 'use client'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
+import { ehCompactado, descompactarAnexo, textoResultado, ehWordNome, converterWordAnexo } from '@/lib/descompactarClient'
 import { lerGruposDoTexto, aplicarGruposLidos } from '@/lib/gruposTexto'
 import { chaveNome } from '@/lib/chaveNome'
 import { anexarArquivoPNCP } from '@/lib/anexoPncpClient'
@@ -603,8 +603,19 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
           }
           if (up.sucesso) {
             certos++
-            if (!ehCompactado(up.nome || nome)) marcar(i, { status: 'ok', erro: anterior ? 'versão nova publicada no PNCP' : '' })
+            if (!ehCompactado(up.nome || nome)) marcar(i, { status: 'ok', erro: [anterior ? 'versão nova publicada no PNCP' : '',
+              up.convertido ? 'Word — cópia em PDF anexada para a IA ler' : '', up.avisoWord || ''].filter(Boolean).join(' · ') })
             novidades.push(up.nome || nome)
+            // Word: a cópia em PDF entra logo depois do original. Se o arquivo
+            // veio pelo Apps Script (o servidor não alcançou o PNCP), a cópia é
+            // gerada aqui, a partir do Drive
+            let copia = up.convertido ? { ...up.convertido, pncpUrl: a.url } : null
+            if (!copia && ehWordNome(up.nome || nome) && up.id) {
+              marcar(i, { status: 'enviando', erro: 'gerando a cópia em PDF do Word…' })
+              const cv = await converterWordAnexo({ driveFileId: up.id, nome: up.nome || nome, empresaNome })
+              if (cv.sucesso && cv.convertidos?.[0]) copia = { ...cv.convertidos[0], pncpUrl: a.url }
+              marcar(i, { status: 'ok', erro: copia ? 'Word — cópia em PDF anexada para a IA ler' : `Word — cópia em PDF não gerada (${cv.erro || 'erro'})` })
+            }
             setAnexos(l => {
               const novo = { nome: up.nome || nome, url: up.url, id: up.id, pncpUrl: a.url }
               if (anterior) {
@@ -614,12 +625,12 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
                 const resto = l.filter((x, j) => j !== iAnt)
                 const velho = { ...l[iAnt], versaoAnterior: true,
                   nome: String(l[iAnt].nome).replace(/(\.[a-z0-9]{2,5})?$/i, m => ` (versão anterior)${m}`) }
-                const todos = [...resto.slice(0, iAnt), novo, ...resto.slice(iAnt), velho]
+                const todos = [...resto.slice(0, iAnt), novo, ...(copia ? [copia] : []), ...resto.slice(iAnt), velho]
                 if (iAnt === 0) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
                 return todos
               }
               if (!l.length) { set('anexoDriveId', up.id || ''); set('anexoDriveUrl', up.url || '') }
-              return [...l, novo]
+              return [...l, novo, ...(copia ? [copia] : [])]
             })
           } else {
             marcar(i, { status: 'falhou', erro: up.erro || 'erro desconhecido' })
@@ -685,6 +696,19 @@ function ModalLic({ lic, empresaId, empresas = [], onFechar, onSalvo }) {
         avisosZip.push(textoResultado(dz))
       } else {
         avisosZip.push(`⚠️ ${a.nome} ficou anexado compactado — não consegui abrir: ${dz.erro || 'erro desconhecido'}`)
+      }
+    }
+    // Word: gera a cópia em PDF (a IA só lê PDF) e põe logo depois do original
+    for (let k = 0; k < enviados.length; k++) {
+      const a = enviados[k]
+      if (!ehWordNome(a.nome) || !a.id) continue
+      setOk(`📝 Gerando a cópia em PDF de ${a.nome}…`)
+      const cv = await converterWordAnexo({ driveFileId: a.id, nome: a.nome, empresaNome })
+      if (cv.sucesso && cv.convertidos?.length) {
+        enviados.splice(k + 1, 0, ...cv.convertidos); k += cv.convertidos.length
+        avisosZip.push(`📝 ${a.nome}: cópia em PDF anexada para a IA ler.`)
+      } else {
+        avisosZip.push(`⚠️ ${a.nome}: não consegui gerar a cópia em PDF (${cv.erro || 'erro desconhecido'}) — a IA não lê Word.`)
       }
     }
     setOk(avisosZip.join(' '))

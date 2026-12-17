@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { FASES, opcoesFase, FORMAS_VALOR, normalizarFase } from '@/lib/fases'
 import { RESULTADOS, MOTIVOS_NAO_PARTICIPACAO, MOTIVOS_PERDA } from '@/lib/resultado'
 import { gerarResumoItens } from '@/lib/checklist'
@@ -10,7 +10,7 @@ import PainelQualificacaoTecnica from '@/components/PainelQualificacaoTecnica'
 import Toggle from '@/components/Toggle'
 import TabelaItensGrupos from '@/components/TabelaItensGrupos'
 import { enviarAoGAS } from '@/lib/gasClient'
-import { ehCompactado, descompactarAnexo, textoResultado } from '@/lib/descompactarClient'
+import { ehCompactado, descompactarAnexo, textoResultado, ehWordNome, converterWordAnexo } from '@/lib/descompactarClient'
 import { precoProposta, precoLance } from '@/lib/preco'
 
 const moeda = n => (Number(n) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -249,6 +249,10 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
   // Lista de anexos exibida — muda quando um .rar/.zip é aberto aqui
   const [anexosLista, setAnexosLista] = useState(() =>
     lic.anexos?.length ? lic.anexos : (lic.anexoDriveUrl ? [{ nome: 'Edital', url: lic.anexoDriveUrl, id: lic.anexoDriveId || '' }] : []))
+  // Cópia sempre atual da lista, para usar dentro de funções assíncronas
+  const anexosRef = useRef(anexosLista)
+  anexosRef.current = anexosLista
+  const anexosAtuais = () => anexosRef.current
   const temAnexo = !!(anexoLocal.id)
   // A busca/anexo dos documentos do PNCP vive na tela de Incluir/Editar
   // licitação. Esta fase só lê o edital já anexado.
@@ -266,7 +270,7 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
         setAvisoIA('⚠️ Não consegui abrir o compactado: ' + (dz.erro || (dz.falhas || []).join(' · ') || 'erro desconhecido') + '. Extraia o PDF do edital no computador e anexe em "Editar".')
         setAnalisandoIA(false); return
       }
-      if (dz.anexos) setAnexosLista(dz.anexos)
+      if (dz.anexos) { setAnexosLista(dz.anexos); anexosRef.current = dz.anexos }
       if (dz.anexoDriveId) {
         const princ = (dz.anexos || []).find(x => x.id === dz.anexoDriveId)
         setAnexoLocal({ id: dz.anexoDriveId, url: dz.anexoDriveUrl || '', nome: princ?.nome || '' })
@@ -278,6 +282,25 @@ export default function ModalStatus({ lic, onFechar, onSalvo, onAtualizado }) {
         setAnalisandoIA(false); return
       }
       setAvisoIA(avisoZip + '🤖 Lendo o edital…')
+    }
+    // Word sem cópia em PDF (anexados antes desta função existir): gera agora,
+    // grava na licitação e segue — a IA só lê PDF
+    {
+      const lista = anexosAtuais()
+      const chave = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\.(pdf|docx?|docm)$/i, '').replace(/[^a-z0-9]+/g, ' ').trim()
+      const semCopia = lista.filter(a => ehWordNome(a.nome) &&
+        !lista.some(x => x.convertidoDe === a.nome || chave(x.nome) === chave(a.nome) + ' convertido do word'))
+      if (semCopia.length) {
+        setAvisoIA(avisoZip + `📝 Convertendo ${semCopia.length} arquivo(s) do Word para PDF, para a IA ler…`)
+        const cv = await converterWordAnexo({ licitacaoId: lic.id, empresaNome: lic.empresaNome || lic.empresa_nome })
+        if (cv.sucesso && cv.anexos) {
+          setAnexosLista(cv.anexos); anexosRef.current = cv.anexos
+          if (onAtualizado) onAtualizado()
+          avisoZip += `📝 ${cv.convertidos.length} Word convertido(s) para PDF. `
+        }
+        if (cv.falhas?.length || !cv.sucesso) avisoZip += `⚠️ Word não convertido: ${(cv.falhas || []).join(' · ') || cv.erro}. `
+        setAvisoIA(avisoZip + '🤖 Lendo o edital…')
+      }
     }
     try {
       const r = await enviarAoGAS({ action: 'analisarChecklistGemini', licitacaoId: lic.id, empresaId: lic.empresa_id })
